@@ -18,6 +18,11 @@ struct PhotoTableView: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        CGSize(width: proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 600,
+               height: proposal.height.flatMap { $0.isFinite ? $0 : nil } ?? 400)
+    }
+
     func makeNSView(context: Context) -> NSScrollView {
         let table = LumenTableView()
         table.usesAlternatingRowBackgroundColors = true
@@ -232,7 +237,11 @@ struct PhotoTableView: NSViewRepresentable {
             case .space:
                 guard let photo = model.primarySelectedPhoto ?? photos.first,
                       let index = photos.firstIndex(of: photo) else { return false }
-                QuickLookPreview.shared.toggle(urls: photos.map { $0.url }, startAt: index)
+                if photo.isAsset { model.openViewer(photo) }
+                else {
+                    let files = photos.filter { !$0.isAsset }
+                    QuickLookPreview.shared.toggle(urls: files.map { $0.url }, startAt: files.firstIndex(of: photo) ?? index)
+                }
                 return true
             case .enter:
                 guard let photo = model.primarySelectedPhoto ?? photos.first else { return false }

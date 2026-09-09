@@ -449,16 +449,16 @@ enum ImageEditor {
         var id: String { rawValue }
         var label: String {
             switch self {
-            case .horizontal: return "가로 이어붙이기"
-            case .vertical: return "세로 이어붙이기"
-            case .grid: return "그리드 콜라주"
+            case .horizontal: return "Horizontal Strip"
+            case .vertical: return "Vertical Strip"
+            case .grid: return "Grid Collage"
             }
         }
         var shortLabel: String {
             switch self {
-            case .horizontal: return "가로"
-            case .vertical: return "세로"
-            case .grid: return "그리드"
+            case .horizontal: return "Horizontal"
+            case .vertical: return "Vertical"
+            case .grid: return "Grid"
             }
         }
     }

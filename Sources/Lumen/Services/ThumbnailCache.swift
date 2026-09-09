@@ -25,13 +25,13 @@ final class ThumbnailCache {
     // Bounded so a fast scroll can't spawn hundreds of simultaneous decodes.
     private let decodeQueue: OperationQueue = {
         let q = OperationQueue()
-        q.maxConcurrentOperationCount = max(2, ProcessInfo.processInfo.activeProcessorCount - 1)
+        q.maxConcurrentOperationCount = min(4, max(2, ProcessInfo.processInfo.activeProcessorCount - 1))
         q.qualityOfService = .userInitiated
         return q
     }()
     private let prefetchQueue: OperationQueue = {
         let q = OperationQueue()
-        q.maxConcurrentOperationCount = max(2, ProcessInfo.processInfo.activeProcessorCount - 2)
+        q.maxConcurrentOperationCount = 2
         q.qualityOfService = .utility
         return q
     }()
@@ -403,6 +403,7 @@ final class ThumbnailCache {
             let total = todo.count
             guard total > 0 else { DispatchQueue.main.async { progress(0, 0, nil) }; return }
 
+            let runID = JobFailureLog.shared.begin(.thumbnail, total: total)
             let counter = Counter(total)
             DispatchQueue.main.async { progress(total, total, todo.first?.url.path) }
 
@@ -444,6 +445,9 @@ final class ThumbnailCache {
                                 op?.isCancelled != false || self?.warmGeneration.value != generation
                             }
                         ) { path, failure in
+                            guard self.warmGeneration.value == generation else { return }
+                            JobFailureLog.shared.outcome(.thumbnail, run: runID, succeeded: failure == nil)
+                            if failure == nil { JobFailureLog.shared.clear(kind: .thumbnail, paths: [path]) }
                             if let failure {
                                 JobFailureLog.shared.record(kind: .thumbnail, path: path, reason: failure)
                             }
@@ -487,6 +491,7 @@ final class ThumbnailCache {
     }
 
     func cancelWarming() {
+        JobFailureLog.shared.interrupt(.thumbnail)
         _ = warmGeneration.bump()   // kills the chunk chain, not just queued ops
         warmQueue.cancelAllOperations()
     }
@@ -539,6 +544,7 @@ final class ThumbnailCache {
         // Never run the file/QuickLook decode path on a Photos-library asset — it
         // would return the generic document icon. Assets only load via PhotoKit.
         if url.scheme == Photo.assetScheme { return nil }
+        let epoch = DiskCacheMaintenance.epoch(in: diskDir)
         let owned = decodeGate.acquireOrWait(url.path)
         defer { if owned { decodeGate.release(url.path) } }
         if !owned, let hit = memory.object(forKey: key) { return hit }   // owner filled memory
@@ -565,7 +571,7 @@ final class ThumbnailCache {
         }
         guard let full else { return nil }
         let jpeg = Self.encodeJPEG(full)
-        if let jpeg { writeDisk(jpeg, to: disk) }
+        if let jpeg { writeDisk(jpeg, to: disk, epoch: epoch) }
         var image = full
         if maxPixel < Self.gridMaxPixel, let jpeg, let small = Self.decode(jpeg, maxPixel: maxPixel) {
             image = small
@@ -607,16 +613,15 @@ final class ThumbnailCache {
         return data as Data
     }
 
-    private func writeDisk(_ image: NSImage, to url: URL) {
+    private func writeDisk(_ image: NSImage, to url: URL, epoch: String? = nil) {
         guard let data = Self.encodeJPEG(image) else { return }
-        writeDisk(data, to: url)
+        writeDisk(data, to: url, epoch: epoch)
     }
 
-    private func writeDisk(_ data: Data, to url: URL) {
-        // Ensure the shard subdirectory exists (idempotent, cheap).
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
-                                                 withIntermediateDirectories: true)
-        try? data.write(to: url, options: .atomic)
+    private func writeDisk(_ data: Data, to url: URL, epoch: String? = nil) {
+        let expected = epoch ?? ProcessInfo.processInfo.environment["LUMEN_THUMBNAIL_EPOCH"] ?? DiskCacheMaintenance.epoch(in: diskDir)
+        do { _ = try DiskCacheMaintenance.write(data, to: url, directory: diskDir, expectedEpoch: expected) }
+        catch { NSLog("Lumen: thumbnail cache write failed: \(error)") }
     }
 
     /// Build and store one thumbnail. Exposed so the `lumen-thumb-bg` helper
@@ -735,7 +740,18 @@ final class ThumbnailCache {
     }
 
     func clearDisk() {
-        try? FileManager.default.removeItem(at: diskDir)
-        try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
+        cancelWarming()
+        do { try DiskCacheMaintenance.clear(directory: diskDir) }
+        catch { NSLog("Lumen: thumbnail cache clear failed: \(error)") }
+    }
+
+    func maintainDisk(maximumBytes: Int64 = -1) throws -> DiskCacheMaintenance.Usage {
+        try DiskCacheMaintenance.trim(directory: diskDir, maximumBytes: maximumBytes)
+    }
+
+    func clearDiskReportingErrors() throws {
+        cancelWarming()
+        try DiskCacheMaintenance.clear(directory: diskDir)
+        clear()
     }
 }

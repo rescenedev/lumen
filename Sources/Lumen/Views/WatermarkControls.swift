@@ -45,7 +45,7 @@ struct WatermarkCaptionRow: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "textformat").foregroundStyle(.secondary)
-            TextField("캡션/워터마크 (선택)", text: $settings.captionText)
+            TextField("Caption or watermark (optional)", text: $settings.captionText)
                 .textFieldStyle(.roundedBorder).frame(width: 200)
             Picker("", selection: $settings.captionPos) {
                 ForEach(ImageEditor.Caption.Position.allCases) { Text(wmPositionLabel($0)).tag($0) }
@@ -54,9 +54,9 @@ struct WatermarkCaptionRow: View {
             .onChange(of: settings.captionPos) { _, _ in settings.captionNorm = nil }
             if freeDrag, settings.captionNorm != nil {
                 Image(systemName: "hand.draw.fill").foregroundStyle(.secondary)
-                    .help("미리보기에서 끌어 위치를 정함")
+                    .help("Drag in the preview to position")
             }
-            Text("색").foregroundStyle(.secondary).disabled(settings.captionText.isEmpty)
+            Text("Color").foregroundStyle(.secondary).disabled(settings.captionText.isEmpty)
             ColorPicker("", selection: $settings.captionColor, supportsOpacity: false)
                 .labelsHidden().disabled(settings.captionText.isEmpty)
             ForEach(swatches, id: \.self) { c in
@@ -88,7 +88,7 @@ struct WatermarkLogoRow: View {
         HStack(spacing: 8) {
             Image(systemName: "photo.badge.plus").foregroundStyle(.secondary)
             if settings.logoImage == nil {
-                Button("이미지 워터마크…") { pickLogo() }
+                Button("Image Watermark…") { pickLogo() }
             } else {
                 Text(settings.logoName).lineLimit(1).truncationMode(.middle)
                     .frame(maxWidth: 150, alignment: .leading)
@@ -98,9 +98,9 @@ struct WatermarkLogoRow: View {
                 Picker("", selection: $settings.logoPos) {
                     ForEach(ImageEditor.Caption.Position.allCases) { Text(wmPositionLabel($0)).tag($0) }
                 }.labelsHidden().frame(width: 90)
-                Text("크기").foregroundStyle(.secondary)
+                Text("Size").foregroundStyle(.secondary)
                 Slider(value: $settings.logoSize, in: 3...40).frame(width: 90)
-                Text("투명").foregroundStyle(.secondary)
+                Text("Opacity").foregroundStyle(.secondary)
                 Slider(value: $settings.logoOpacity, in: 10...100).frame(width: 90)
             }
         }
@@ -111,7 +111,7 @@ struct WatermarkLogoRow: View {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [.png, .jpeg, .tiff, .heic, .image]
-        panel.prompt = "워터마크로 사용"
+        panel.prompt = "Use as Watermark"
         guard panel.runModal() == .OK, let url = panel.url,
               let cg = ImageEditor.orientedCGImage(url) else { return }
         settings.logoImage = cg
@@ -134,13 +134,13 @@ struct WatermarkBar: View {
 
 func wmPositionLabel(_ p: ImageEditor.Caption.Position) -> String {
     switch p {
-    case .bottomLeft: return "좌하"
-    case .bottomCenter: return "하단"
-    case .bottomRight: return "우하"
-    case .topLeft: return "좌상"
-    case .topCenter: return "상단"
-    case .topRight: return "우상"
-    case .center: return "중앙"
+    case .bottomLeft: return "Bottom Left"
+    case .bottomCenter: return "Bottom"
+    case .bottomRight: return "Bottom Right"
+    case .topLeft: return "Top Left"
+    case .topCenter: return "Top"
+    case .topRight: return "Top Right"
+    case .center: return "Center"
     }
 }
 

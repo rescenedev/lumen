@@ -78,14 +78,15 @@ struct HistoryView: View {
 
             if entry.undone {
                 Text("Reverted").font(.caption).foregroundStyle(.tertiary)
-            } else if entry.affectedCount > 0 {
+            } else if entry.canRevert {
                 Button("Revert") {
                     model.undoOperation(entry.id)
                     reload()
                 }
                 .controlSize(.small)
+                .disabled(model.isStorageBusy || model.isFileOperationBusy || model.storageIssue != nil)
             } else {
-                Text("Too large").font(.caption).foregroundStyle(.tertiary)
+                Text(entry.unavailableReason ?? "Unavailable").font(.caption).foregroundStyle(.tertiary)
             }
         }
         .padding(.vertical, 9)

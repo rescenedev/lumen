@@ -10,6 +10,7 @@ struct ThumbnailCell: View, Equatable {
     let rating: Int
     let label: ColorLabel
     let size: Double
+    var showFilename = true
 
     static func == (lhs: ThumbnailCell, rhs: ThumbnailCell) -> Bool {
         lhs.photo == rhs.photo
@@ -18,27 +19,18 @@ struct ThumbnailCell: View, Equatable {
         && lhs.rating == rhs.rating
         && lhs.label == rhs.label
         && lhs.size == rhs.size
+        && lhs.showFilename == rhs.showFilename
     }
 
     var body: some View {
         VStack(spacing: 5) {
             thumbnail
-            HStack(spacing: 4) {
-                if let color = label.color {
-                    Circle().fill(color).frame(width: 7, height: 7)
-                }
+            if showFilename {
                 Text(photo.filename)
                     .font(.caption)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .foregroundStyle(isSelected ? .primary : .secondary)
-            }
-            if rating > 0 {
-                HStack(spacing: 1) {
-                    ForEach(0..<rating, id: \.self) { _ in
-                        Image(systemName: "star.fill").font(.system(size: 7)).foregroundStyle(.yellow)
-                    }
-                }
             }
         }
         .frame(maxWidth: .infinity)
@@ -49,23 +41,42 @@ struct ThumbnailCell: View, Equatable {
         AsyncThumbnail(url: photo.url, mtime: photo.cacheMtime,
                        maxPixel: ThumbnailCache.tier(forPointSize: size))
             .frame(width: size, height: size)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .strokeBorder(isSelected ? Color.accentColor : Color.black.opacity(0.08),
                                   lineWidth: isSelected ? 3 : 1)
             )
+            .overlay(alignment: .bottomLeading) {
+                if let color = label.color {
+                    Circle().fill(color).frame(width: 9, height: 9)
+                        .overlay(Circle().strokeBorder(.white.opacity(0.85)))
+                        .padding(7)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if rating > 0 {
+                    HStack(spacing: 1) {
+                        ForEach(0..<rating, id: \.self) { _ in
+                            Image(systemName: "star.fill").font(.system(size: 9)).foregroundStyle(.yellow)
+                        }
+                    }
+                    .padding(.horizontal, 5).padding(.vertical, 3)
+                    .background(.black.opacity(0.45), in: Capsule())
+                    .padding(.bottom, 6)
+                }
+            }
             .overlay(alignment: .topTrailing) {
                 if isFavorite {
                     Image(systemName: "heart.fill")
                         .font(.caption)
                         .foregroundStyle(.white)
                         .padding(5)
-                        .background(.pink, in: Circle())
+                        .background(.black.opacity(0.5), in: Circle())
                         .padding(6)
                         .shadow(radius: 2)
                 }
             }
-            .shadow(color: .black.opacity(0.12), radius: isSelected ? 6 : 3, y: 2)
+
     }
 }

@@ -14,14 +14,15 @@ struct MetadataJobPopover: View {
 
     var body: some View {
         BackgroundJobPopover(
-            title: "Reading photo metadata",
+            title: model.isIndexingExif ? "Reading photo metadata" : "Photo Metadata",
             currentPath: model.exifIndexCurrentPath,
-            done: model.exifIndexDone,
-            total: model.exifIndexTotal,
+            done: model.isIndexingExif ? model.exifIndexDone : (model.jobProgress["metadata"]?.processed ?? 0),
+            total: model.isIndexingExif ? model.exifIndexTotal : (model.jobProgress["metadata"]?.total ?? 0),
             context: Self.context(source: model.exifIndexSource, rate: model.exifIndexRate,
                                   cached: model.exifIndexCached),
             isRunning: model.isIndexingExif,
             failures: model.failures(.metadata),
+            totalFailureCount: model.jobFailureCounts[.metadata],
             restart: .init(
                 title: "Resume",
                 help: "Read the photos still missing metadata",
@@ -31,7 +32,7 @@ struct MetadataJobPopover: View {
                 title: "Re-read All…",
                 confirmation: "Re-read metadata for every photo?",
                 detail: "Lumen will discard the metadata index and read all "
-                        + "\(model.totalCount.formatted()) photos again. On a NAS this can take hours. "
+                        + "\(model.filePhotoCount.formatted()) file photos again. On a NAS this can take hours. "
                         + "Nothing is deleted from your library.",
                 confirmLabel: "Re-read All",
                 action: { model.rebuildMetadataIndex() }),
@@ -60,11 +61,12 @@ struct ThumbnailJobPopover: View {
         BackgroundJobPopover(
             title: "Building thumbnails",
             currentPath: warming.currentPath,
-            done: warming.done,
-            total: warming.total,
+            done: warming.remaining > 0 ? warming.done : (model.jobProgress["thumbnail"]?.processed ?? 0),
+            total: warming.remaining > 0 ? warming.total : (model.jobProgress["thumbnail"]?.total ?? 0),
             context: BackgroundWorkText.pace(rate: warming.rate, eta: warming.eta, place: nil),
             isRunning: warming.remaining > 0,
             failures: model.failures(.thumbnail),
+            totalFailureCount: model.jobFailureCounts[.thumbnail],
             restart: .init(
                 title: "Restart",
                 help: "Start the pass again over the thumbnails still missing",

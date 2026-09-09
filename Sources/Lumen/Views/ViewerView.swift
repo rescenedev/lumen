@@ -5,6 +5,16 @@ import SwiftUI
 struct ViewerView: View {
     @Environment(AppModel.self) private var model
     @FocusState private var focused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
+    @State private var activity = ChromeActivity()
+
+    // Pointer updates don't invalidate the photo view on every mouse movement.
+    private final class ChromeActivity {
+        var lastInteraction = Date()
+        var overControls = false
+        var menuDepth = 0
+    }
 
     // Zoom & pan state
     @State private var scale: CGFloat = 1
@@ -22,11 +32,15 @@ struct ViewerView: View {
     private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
     @State private var containerSize: CGSize = .zero
+    @State private var imageViewport = CGSize.zero
+    @State private var loadedOriginalSize: CGSize?
+    @State private var actualPixels = false
+    @State private var actualZoomRequest = 0
     @State private var loadedImageSize: CGSize?   // actual pixel size of the shown image
 
     // "V" toggles the neighbouring photo previews at the left/right edges so
     // the viewer shows a single image. Persisted across launches.
-    @AppStorage("lumen.viewerEdgePreviews") private var edgePreviewsEnabled = true
+    @AppStorage("lumen.viewerEdgePreviews") private var edgePreviewsEnabled = false
 
     // One-time culling-shortcuts hint, shown on the very first viewer open.
     @State private var showCullingHint = false
@@ -35,7 +49,9 @@ struct ViewerView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-                .onTapGesture { withAnimation { chromeVisible.toggle() } }
+                .onTapGesture {
+                    if chromeVisible { chromeVisible = false } else { revealControls() }
+                }
                 .background(GeometryReader { proxy in
                     Color.clear
                         .onAppear { containerSize = proxy.size }
@@ -58,15 +74,19 @@ struct ViewerView: View {
                 }
 
                 if chromeVisible {
-                    navigationButtons
-                    topBar(for: photo)
-                    bottomBar(for: photo)
+                    navigationButtons.transition(.opacity)
+                    bottomBar(for: photo).transition(.opacity)
                 }
 
                 if showCullingHint {
                     cullingHint
                 }
             }
+        }
+        .preferredColorScheme(.dark)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: chromeVisible)
+        .onContinuousHover { phase in
+            if case .active = phase { revealControls() }
         }
         .focusable()
         .focused($focused)
@@ -83,11 +103,25 @@ struct ViewerView: View {
         }
         .onChange(of: model.viewerIndex) { _, _ in
             resetZoom()
+            revealControls()
             loadedImageSize = nil
             prefetchNeighbors()
         }
         .onAppear { prefetchNeighbors() }
+        .onChange(of: model.metaRevision) { _, _ in model.refreshReviewProgress() }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { _ in
+            activity.menuDepth += 1
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { _ in
+            activity.menuDepth = max(0, activity.menuDepth - 1)
+            activity.lastInteraction = Date()
+        }
         .onReceive(timer) { now in
+            if chromeVisible, !showCullingHint, !model.showShortcuts, !model.showEditor,
+               ViewerChromePolicy.shouldHide(now: now, lastInteraction: activity.lastInteraction,
+                                             overControls: activity.overControls, menuDepth: activity.menuDepth) {
+                chromeVisible = false
+            }
             guard isPlaying, now.timeIntervalSince(lastAdvance) >= model.slideshowInterval else { return }
             lastAdvance = now
             advanceSlideshow()
@@ -127,12 +161,13 @@ struct ViewerView: View {
     // MARK: - Image area
 
     private func imageArea(for photo: Photo) -> some View {
-        ZoomableImage(url: photo.url,
+        ZoomableImage(url: photo.url, mtime: photo.cacheMtime,
+                      actualPixels: actualPixels, actualZoomRequest: actualZoomRequest,
                       scale: $scale,
                       lastScale: $lastScale,
                       offset: $offset,
                       lastOffset: $lastOffset,
-                      loadedSize: $loadedImageSize)
+                      loadedSize: $loadedImageSize, originalSize: $loadedOriginalSize, viewport: $imageViewport)
             .id(photo.url)
             .contextMenu { PhotoContextMenu(photo: photo) }
     }
@@ -272,7 +307,7 @@ struct ViewerView: View {
                 model.viewerStep(1)
             }
         }
-        .padding(.horizontal, 28)
+        .padding(.horizontal, 20)
     }
 
     /// Only show the preview thumbnail when the side margin can hold it without
@@ -295,94 +330,109 @@ struct ViewerView: View {
                         .shadow(color: .black.opacity(0.5), radius: 6)
                 }
                 Image(systemName: chevron)
-                    .font(.title2.weight(.semibold))
+                    .font(.body.weight(.semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
+                    .frame(width: 32, height: 40)
                     .background(.ultraThinMaterial, in: Circle())
             }
         }
         .buttonStyle(.plain)
+        .onHover { activity.overControls = $0 }
         .opacity(enabled ? 1 : 0)
         .disabled(!enabled)
+        .accessibilityLabel(chevron == "chevron.left" ? "Previous photo" : "Next photo")
         .animation(.easeInOut(duration: 0.2), value: size)
     }
 
-    private func topBar(for photo: Photo) -> some View {
-        HStack(spacing: 14) {
-            Button { model.closeViewer() } label: {
-                Image(systemName: "xmark")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
-                    .background(.ultraThinMaterial, in: Circle())
-            }
-            .buttonStyle(.plain)
-            .help("Close (Esc)")
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(photo.filename).font(.headline).foregroundStyle(.white).lineLimit(1)
-                if let index = model.viewerIndex {
-                    Text("\(index + 1) of \(model.viewerPhotos.count)")
-                        .font(.caption).foregroundStyle(.white.opacity(0.7))
-                }
-            }
-
-            Spacer()
-
-            Button { favoriteCurrent() } label: {
-                Image(systemName: model.isFavorite(photo) ? "heart.fill" : "heart")
-                    .font(.title3)
-                    .foregroundStyle(model.isFavorite(photo) ? .pink : .white)
-                    .frame(width: 40, height: 40)
-                    .background(.ultraThinMaterial, in: Circle())
-            }
-            .buttonStyle(.plain)
-            .help("Favorite (F)")
-        }
-        .padding(18)
-        .frame(maxHeight: .infinity, alignment: .top)
+    private var zoomLabel: String {
+        if abs(scale - 1) < 0.01 && !actualPixels { return "Fit" }
+        guard let original = loadedOriginalSize, original.width > 0, original.height > 0,
+              imageViewport.width > 0, imageViewport.height > 0 else { return String(format: "%.1f×", scale) }
+        let fit = min(imageViewport.width / original.width, imageViewport.height / original.height)
+        return "\(Int((scale * fit * displayScale * 100).rounded()))%"
     }
 
     private func bottomBar(for photo: Photo) -> some View {
-        HStack(spacing: 18) {
-            toolButton("minus.magnifyingglass") { zoom(by: 1 / 1.4) }
-            Text("\(Int(scale * 100))%")
-                .font(.callout.monospacedDigit())
-                .foregroundStyle(.white)
-                .frame(width: 52)
-            toolButton("plus.magnifyingglass") { zoom(by: 1.4) }
-            toolButton("arrow.up.left.and.arrow.down.right") { resetZoom() }
-
-            Divider().frame(height: 22).overlay(.white.opacity(0.3))
-
-            toolButton(isPlaying ? "pause.fill" : "play.fill",
-                       tint: isPlaying ? .yellow : .white) { toggleSlideshow() }
-                .help(isPlaying ? "Pause slideshow (P)" : "Start slideshow (P)")
-            toolButton("magnifyingglass") {
-                QuickLookPreview.shared.show(urls: [photo.url], startAt: 0)
+        HStack(spacing: 16) {
+            HStack(spacing: 4) {
+                toolButton("Zoom Out (−)", "minus.magnifyingglass") { zoom(by: 1 / 1.4) }
+                Button { resetZoom() } label: {
+                    Text(zoomLabel)
+                        .font(.system(size: 13, weight: .medium, design: .monospaced))
+                        .frame(width: 48, height: 34)
+                }
+                .buttonStyle(.plain)
+                .help("Fit photo to window (0)")
+                toolButton("Zoom In (+)", "plus.magnifyingglass") { zoom(by: 1.4) }
+                Button("1:1") { actualPixels = true; actualZoomRequest += 1 }
+                    .buttonStyle(.plain).help("Actual Pixels")
+                    .accessibilityLabel("Actual Pixels")
             }
-            toolButton("info.circle") { showExifOverlayToggle() }
+            Divider().frame(height: 20)
+            toolButton(isPlaying ? "Pause Slideshow (P)" : "Start Slideshow (P)",
+                       isPlaying ? "pause.fill" : "play.fill") { toggleSlideshow() }
+            Divider().frame(height: 20)
+            HStack(spacing: 0) {
+                ForEach(1...5, id: \.self) { rating in
+                    Button {
+                        model.setRating(model.rating(photo) == rating ? 0 : rating, for: [photo])
+                    } label: {
+                        Image(systemName: rating <= model.rating(photo) ? "star.fill" : "star")
+                            .foregroundStyle(rating <= model.rating(photo) ? .yellow : .secondary)
+                            .frame(width: 30, height: 34)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Rate \(rating) stars")
+                    .accessibilityLabel("\(rating) stars")
+                }
+            }
+            Divider().frame(height: 20)
+            Menu {
+                Button("Mark Reviewed & Next") { model.setReviewState(.reviewed, photos: [photo], advance: true) }
+                Button("Put on Hold & Next") { model.setReviewState(.hold, photos: [photo], advance: true) }
+                Button("Mark Not Reviewed") { model.setReviewState(.unreviewed, photos: [photo]) }
+            } label: {
+                Label(model.reviewState(photo).title, systemImage: "checkmark.circle")
+            }
+            .fixedSize()
+            toolButton("Photo Information (I)", "info.circle") { showExifOverlayToggle() }
             if !photo.isAsset {
-                toolButton("crop") { model.startEdit(photo) }
+                toolButton("Crop & Resize", "crop") { model.startEdit(photo) }
             }
-            toolButton("folder") { model.revealInFinder([photo]) }
-            toolButton("trash") { deleteCurrent() }
         }
-        .padding(.horizontal, 22)
-        .padding(.vertical, 12)
-        .background(.ultraThinMaterial, in: Capsule())
-        .padding(.bottom, 24)
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .overlay(alignment: .top) {
+            if model.isReviewing {
+                Text(model.reviewProgress.summary).font(.caption)
+                    .padding(8).background(.regularMaterial, in: Capsule()).offset(y: -38)
+            }
+        }
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .onHover { activity.overControls = $0 }
+        .padding(.bottom, 20)
         .frame(maxHeight: .infinity, alignment: .bottom)
     }
 
-    private func toolButton(_ systemImage: String, tint: Color = .white,
+    private func toolButton(_ title: String, _ symbol: String, tint: Color = .primary,
                             action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.title3)
+        Button {
+            revealControls()
+            action()
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(tint)
+                .frame(width: 34, height: 34)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
+    }
+
+    private func revealControls() {
+        activity.lastInteraction = Date()
+        if !chromeVisible { chromeVisible = true }
     }
 
     // MARK: - Slideshow indicator
@@ -422,7 +472,7 @@ struct ViewerView: View {
             .background(.black.opacity(0.55), in: Capsule())
             .overlay(Capsule().strokeBorder(.yellow.opacity(0.35)))
         }
-        .padding(.top, 22)
+        .padding(.top, 20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .transition(.opacity.combined(with: .move(edge: .top)))
         .allowsHitTesting(false)
@@ -431,7 +481,7 @@ struct ViewerView: View {
     // MARK: - Actions
 
     private func prefetchNeighbors() {
-        FullImageLoader.shared.prefetch([prevPhoto?.url, nextPhoto?.url].compactMap { $0 })
+        FullImageLoader.shared.prefetch([prevPhoto, nextPhoto].compactMap { $0 })
     }
 
     private func favoriteCurrent() {
@@ -466,15 +516,16 @@ struct ViewerView: View {
     }
 
     private func zoom(by factor: CGFloat) {
-        withAnimation(.easeOut(duration: 0.18)) {
-            scale = min(8, max(1, scale * factor))
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+            scale = min(32, max(0.05, scale * factor))
             lastScale = scale
             if scale <= 1 { offset = .zero; lastOffset = .zero }
         }
     }
 
     private func resetZoom() {
-        withAnimation(.easeOut(duration: 0.2)) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+            actualPixels = false
             scale = 1; lastScale = 1; offset = .zero; lastOffset = .zero
         }
     }

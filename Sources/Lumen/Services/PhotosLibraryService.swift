@@ -89,7 +89,8 @@ enum PhotosLibraryService {
             result.enumerateObjects { asset, _, _ in
                 photos.append(Photo.asset(localIdentifier: asset.localIdentifier,
                                           creationDate: asset.creationDate,
-                                          modificationDate: asset.modificationDate))
+                                          modificationDate: asset.modificationDate,
+                                          originalFilename: PHAssetResource.assetResources(for: asset).first?.originalFilename))
                 assetsById[asset.localIdentifier] = asset
             }
             PhotosImageLoader.shared.register(assetsById)
@@ -150,7 +151,8 @@ enum PhotosLibraryService {
             result.enumerateObjects { asset, _, _ in
                 photos.append(Photo.asset(localIdentifier: asset.localIdentifier,
                                           creationDate: asset.creationDate,
-                                          modificationDate: asset.modificationDate))
+                                          modificationDate: asset.modificationDate,
+                                          originalFilename: PHAssetResource.assetResources(for: asset).first?.originalFilename))
                 assetsById[asset.localIdentifier] = asset
             }
             PhotosImageLoader.shared.register(assetsById)

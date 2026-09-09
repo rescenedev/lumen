@@ -14,7 +14,7 @@ struct EmptyStateView: View {
             VStack(spacing: 6) {
                 Text("Welcome to Lumen")
                     .font(.largeTitle.bold())
-                Text("A fast, read-only viewer for your photo library.")
+                Text("Browse, organize, and safely manage your photo library.")
                     .font(.title3)
                     .foregroundStyle(.secondary)
             }

@@ -8,9 +8,11 @@ struct LumenApp: App {
         WindowGroup {
             ContentView()
                 .environment(model)
-                .frame(minWidth: 900, minHeight: 600)
+                .frame(minHeight: 600)
         }
         .windowToolbarStyle(.unified)
+        .defaultSize(width: 1180, height: 760)
+        .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button("About Lumen") { model.showAbout = true }
@@ -43,12 +45,16 @@ struct LumenApp: App {
                     .keyboardShortcut(.delete, modifiers: .command)
                     .disabled(model.deletionTargets.isEmpty)
                 Divider()
+                Button("Recently Deleted…") { model.showRecovery = true }
                 Button("Organize History…") { model.showHistory = true }
                     .keyboardShortcut("y", modifiers: .command)
             }
 
             // View menu additions
             CommandGroup(after: .toolbar) {
+                Button("Start Photo Review") { model.startReview() }
+                Button("Resume Photo Review") { model.resumeReview() }.disabled(!model.canResumeReview)
+                Divider()
                 Picker("View As", selection: $model.viewMode) {
                     ForEach(ViewMode.allCases) { Text($0.label).tag($0) }
                 }

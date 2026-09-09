@@ -29,9 +29,17 @@ struct InspectorView: View {
             if let photo {
                 content(for: photo)
             } else {
-                ContentUnavailableView("No Selection",
-                                       systemImage: "info.circle",
-                                       description: Text("Select a photo to see its details."))
+                VStack(spacing: 10) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 26, weight: .light))
+                        .foregroundStyle(.tertiary)
+                    Text("No Selection").font(.headline)
+                    Text("Select a photo to see its details.")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 190)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .task(id: photo?.url) { await loadMetadata() }
@@ -58,7 +66,7 @@ struct InspectorView: View {
                     locationSection(coord)
                 }
             }
-            .padding(16)
+            .padding(20)
         }
     }
 
@@ -98,8 +106,8 @@ struct InspectorView: View {
         AsyncThumbnail(url: photo.url, mtime: photo.cacheMtime)
             .aspectRatio(contentMode: .fit)
             .frame(maxWidth: .infinity)
-            .frame(height: 180)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .frame(height: 160)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 
     private func header(for photo: Photo) -> some View {
@@ -133,6 +141,8 @@ struct InspectorView: View {
             if let mp = Format.megapixels(metadata?.pixelWidth, metadata?.pixelHeight) {
                 InfoRow("Resolution", mp)
             }
+            InfoRow("Imported", model.importedAt(photo).map(Format.dateString) ?? "Not recorded")
+            InfoRow("Date Source", model.exif[photo.url.path]?.dateTaken != nil || photo.isAsset ? "Capture metadata" : "File creation (fallback)")
             InfoRow("Created", Format.dateString(photo.creationDate))
             InfoRow("Modified", Format.dateString(photo.modificationDate))
             InfoRow("Where", whereText, mono: !photo.isAsset)
@@ -178,9 +188,7 @@ struct InspectorView: View {
             metadata = m
         } else {
             let url = photo.url
-            let m = await Task.detached(priority: .userInitiated) {
-                MetadataReader.read(url: url)
-            }.value
+            let m = try? await FullImageLoader.shared.metadata(for: url)
             guard !Task.isCancelled else { return }   // photo changed mid-load
             metadata = m
         }
@@ -194,8 +202,8 @@ private struct MetadataSection<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title.uppercased())
-                .font(.caption.bold())
+            Text(title)
+                .font(.callout.weight(.semibold))
                 .foregroundStyle(.secondary)
             content
         }

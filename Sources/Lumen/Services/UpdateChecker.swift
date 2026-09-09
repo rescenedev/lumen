@@ -31,23 +31,31 @@ enum UpdateChecker {
             .contains { FileManager.default.fileExists(atPath: $0) }
     }
 
-    /// Query the latest release; returns info only when it's newer than the
-    /// running build. Network/parse failures resolve to nil (silent — an update
-    /// check should never interrupt the user).
-    static func check() async -> UpdateInfo? {
+    enum CheckResult: Equatable {
+        case update(UpdateInfo), current, failed(String)
+    }
+
+    static func check() async -> CheckResult {
         var request = URLRequest(url: latestAPI, timeoutInterval: 10)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let tag = json["tag_name"] as? String else { return nil }
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            return parse(data: data, statusCode: (response as? HTTPURLResponse)?.statusCode ?? 0,
+                         current: currentVersion, brew: isBrewInstall)
+        } catch { return .failed(error.localizedDescription) }
+    }
 
+    static func parse(data: Data, statusCode: Int, current: String, brew: Bool) -> CheckResult {
+        guard statusCode == 200 else { return .failed("The update server returned HTTP \(statusCode). Try again later.") }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let tag = json["tag_name"] as? String,
+              tag.contains(where: \.isNumber) else { return .failed("The update response was invalid.") }
         let latest = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
-        guard isNewer(latest, than: currentVersion) else { return nil }
-
+        guard isNewer(latest, than: current) else { return .current }
         let releaseURL = (json["html_url"] as? String).flatMap(URL.init)
+            .flatMap { $0.scheme == "https" && $0.host == "github.com" ? $0 : nil }
             ?? URL(string: "https://github.com/\(repo)/releases/latest")!
-        return UpdateInfo(version: latest, releaseURL: releaseURL, isBrewInstall: isBrewInstall)
+        return .update(UpdateInfo(version: latest, releaseURL: releaseURL, isBrewInstall: brew))
     }
 
     /// Numeric, component-wise version comparison ("0.10.0" > "0.9.0").

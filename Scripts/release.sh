@@ -56,6 +56,7 @@ echo "    tests green ✓"
 
 # --- Build & package --------------------------------------------------------
 bash Scripts/make_app.sh
+bash Scripts/verify_app.sh dist/Lumen.app --distribution
 spctl -a -t exec dist/Lumen.app || fail "Gatekeeper rejected dist/Lumen.app — notarization did not take"
 
 echo "==> Zipping…"

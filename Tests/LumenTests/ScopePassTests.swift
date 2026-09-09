@@ -53,7 +53,9 @@ func scopePassTests() {
         let fresh = photo("/lib/fresh.jpg", created: now.addingTimeInterval(-5 * 86_400))
         let stale = photo("/lib/stale.jpg", created: now.addingTimeInterval(-40 * 86_400))
         let out = AppModel.scopePass([fresh, stale], scope: .recentlyAdded, metaByPath: [:],
-                                     duplicatePaths: [], albumPaths: nil, byFolder: [:], now: now)
+                                     duplicatePaths: [], albumPaths: nil, byFolder: [:],
+                                     catalog: [fresh.url.path: PhotoCatalogEntry(importedAt: fresh.creationDate),
+                                               stale.url.path: PhotoCatalogEntry(importedAt: stale.creationDate)], now: now)
         checkEqual(out.map(\.url.path), ["/lib/fresh.jpg"])
     }
 

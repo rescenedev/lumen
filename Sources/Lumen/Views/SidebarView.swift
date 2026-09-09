@@ -47,6 +47,7 @@ struct SidebarView: View {
             foldersSection
         }
         .listStyle(.sidebar)
+        .environment(\.defaultMinListRowHeight, 30)
         // Folder-tree input is handled by an NSEvent monitor, NOT SwiftUI
         // modifiers — the sidebar List is AppKit-backed, so onKeyPress never
         // sees its key events and row-level gestures lose most clicks
@@ -185,7 +186,7 @@ struct SidebarView: View {
 
     @ViewBuilder
     private var photosLibrarySection: some View {
-        Section("Photos") {
+        Section("Apple Photos") {
             Label {
                 HStack {
                     Text("Photos Library").lineLimit(1)
@@ -201,7 +202,7 @@ struct SidebarView: View {
                             .help("Photos access denied — enable in System Settings › Privacy › Photos.")
                     default:
                         if !model.assetPhotos.isEmpty {
-                            Text("\(model.assetPhotos.count)")
+                            Text(model.assetPhotos.count.formatted())
                                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                         }
                     }
@@ -275,7 +276,7 @@ struct SidebarView: View {
             HStack {
                 Text(album.title).lineLimit(1)
                 Spacer()
-                Text("\(album.count)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                Text(album.count.formatted()).font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
         } icon: {
             Image(systemName: album.isFavorites ? "heart.fill" : "rectangle.stack")
@@ -365,7 +366,7 @@ struct SidebarView: View {
                 }
             } header: {
                 HStack(spacing: 4) {
-                    Text("Folders")
+                    Text("Locations")
                     Button {
                         model.folderTreeView.toggle()
                     } label: {
@@ -389,7 +390,7 @@ struct SidebarView: View {
             HStack {
                 Text(title).lineLimit(1)
                 Spacer()
-                Text("\(count)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                Text(count.formatted()).font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
         } icon: {
             Image(systemName: iconOverride ?? item.systemImage).foregroundStyle(tint)
@@ -470,7 +471,7 @@ private struct FolderRowLabel: View {
                         .imageScale(.small)
                         .foregroundStyle(Color.secondary.opacity(0.55))
                 } else {
-                    Text("\(count)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    Text(count.formatted()).font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 }
             }
         } icon: {

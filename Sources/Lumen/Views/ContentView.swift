@@ -4,7 +4,12 @@ import SwiftUI
 /// full-screen viewer presented as an overlay on top.
 struct ContentView: View {
     @Environment(AppModel.self) private var model
-    @State private var showInspector = true
+    @AppStorage("lumen.showInspector") private var showInspector = false
+    @AppStorage("lumen.showFilenames") private var showFilenames = false
+    @AppStorage("lumen.viewerEdgePreviews") private var edgePreviewsEnabled = false
+    @State private var searchInput = ""
+    @State private var searchDebounce: DispatchWorkItem?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         @Bindable var model = model
@@ -12,18 +17,27 @@ struct ContentView: View {
             SidebarView()
                 .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 320)
         } detail: {
-            HStack(spacing: 0) {
-                detailContent
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if showInspector && model.totalCount > 0 {
-                    Divider()
+            detailContent
+                .frame(minWidth: 280, maxWidth: .infinity, maxHeight: .infinity)
+                .inspector(isPresented: $showInspector) {
                     InspectorView()
-                        .frame(width: 300)
-                        .transition(.move(edge: .trailing))
+                        .inspectorColumnWidth(min: 260, ideal: 290, max: 360)
                 }
-            }
-            .toolbar { toolbarContent }
+                .navigationSplitViewColumnWidth(min: 280, ideal: 600)
+                .navigationTitle(model.currentViewerPhoto?.filename ?? scopeTitle)
+                .navigationSubtitle(viewerSubtitle)
+                .toolbar { toolbarContent }
         }
+        .searchable(text: $searchInput, placement: .toolbar, prompt: "Search Photos")
+        .onChange(of: searchInput) { _, value in scheduleSearch(value) }
+        .onChange(of: model.searchText) { _, value in
+            if searchInput != value { searchInput = value }
+        }
+        .onAppear { searchInput = model.searchText }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.recheckPhotosAccess()
+        }
+        .onDisappear { searchDebounce?.cancel() }
         .overlay {
             if model.viewerIndex != nil {
                 ViewerView()
@@ -66,6 +80,7 @@ struct ContentView: View {
         }
         .sheet(isPresented: $model.showAbout) { AboutView() }
         .sheet(isPresented: $model.showHistory) { HistoryView() }
+        .sheet(isPresented: $model.showRecovery) { RecoveryView() }
         .sheet(isPresented: $model.showEditor) {
             if let target = model.editTarget { CropResizeView(photo: target) }
         }
@@ -84,7 +99,24 @@ struct ContentView: View {
         .animation(.easeInOut(duration: 0.15), value: model.showShortcuts)
         .overlay(alignment: .bottom) { toastBanner }
         .animation(.spring(response: 0.3, dampingFraction: 0.85), value: model.toast)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let issue = model.storageIssue {
+                HStack(spacing: 12) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Metadata changes cannot be saved").font(.callout.weight(.semibold))
+                        Text(issue).font(.caption).lineLimit(2)
+                    }
+                    Spacer()
+                    SettingsLink { Text("Storage Settings") }
+                }
+                .padding(12).background(.bar)
+            }
+        }
         .task { model.checkForUpdates() }
+        // Give the three native columns enough room; macOS grows a narrow
+        // window when the inspector opens instead of clipping either edge.
+        .frame(minWidth: showInspector ? 1100 : 900)
     }
 
     /// Blank while the cached library loads (sub-second on a warm cache) — the
@@ -112,7 +144,7 @@ struct ContentView: View {
     private var toastBanner: some View {
         if let toast = model.toast {
             HStack(spacing: 10) {
-                Label(toast, systemImage: "exclamationmark.triangle.fill")
+                Text(toast)
                     .font(.callout)
                 if let actionLabel = model.toastActionLabel {
                     Button(actionLabel) { model.performToastAction() }
@@ -121,8 +153,8 @@ struct ContentView: View {
                 }
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(.regularMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(.separator))
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+
             .shadow(radius: 8, y: 2)
             .padding(.bottom, 24)
             .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -167,6 +199,12 @@ struct ContentView: View {
                     }
                 }
             }
+        case .limited:
+            VStack(spacing: 0) {
+                Text("Showing the photos you’ve allowed. Manage access in System Settings → Privacy & Security → Photos.")
+                    .font(.callout).foregroundStyle(.secondary).padding(12)
+                PhotoBrowserView()
+            }
         default:
             PhotoBrowserView()
         }
@@ -182,33 +220,100 @@ struct ContentView: View {
         Binding(get: { model.groupByMonth }, set: { model.groupByMonth = $0 })
     }
 
+    private var scopeTitle: String {
+        switch model.committedSidebar {
+        case .allPhotos: return "All Photos"
+        case .favorites: return "Favorites"
+        case .recentlyAdded: return "Recently Added"
+        case .onThisDay: return "On This Day"
+        case .duplicates: return "Duplicates"
+        case .folder(let url): return url.lastPathComponent
+        case .album(let id): return model.albums.first { $0.id == id }?.name ?? "Album"
+        case .tag(let tag): return tag
+        case .label(let label): return label.title
+        case .photosLibrary: return "Photos Library"
+        case .photosAlbum(let id): return model.photosAlbums.first { $0.id == id }?.title ?? "Photos Album"
+        }
+    }
+
+    private func scheduleSearch(_ value: String) {
+        searchDebounce?.cancel()
+        if value == model.searchText { return }
+        if !value.trimmingCharacters(in: .whitespaces).isEmpty { model.ensureExifIndex() }
+        let work = DispatchWorkItem { model.searchText = value }
+        searchDebounce = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+    }
+
+    private var viewerSubtitle: String {
+        guard let index = model.viewerIndex else { return "" }
+        return "\((index + 1).formatted()) of \(model.viewerPhotos.count.formatted())"
+    }
+
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .navigation) {
-            Button {
-                model.presentOpenPanel()
-            } label: {
-                Label("Add", systemImage: "plus")
+        if let photo = model.currentViewerPhoto {
+            ToolbarItemGroup(placement: .navigation) {
+                Button { model.closeViewer() } label: {
+                    Label("Back to Photos", systemImage: "chevron.backward")
+                }
+                .help("Back to Photos (Esc)")
             }
-            .help("Add a folder or photos to the library")
+            ToolbarItemGroup {
+                Button { model.viewerStep(-1) } label: {
+                    Label("Previous Photo", systemImage: "chevron.left")
+                }
+                .disabled(!model.canStepBack)
+                Button { model.viewerStep(1) } label: {
+                    Label("Next Photo", systemImage: "chevron.right")
+                }
+                .disabled(!model.canStepForward)
+            }
+            ToolbarItem {
+                Button { model.toggleFavorite(photo) } label: {
+                    Label("Favorite", systemImage: model.isFavorite(photo) ? "heart.fill" : "heart")
+                        .foregroundStyle(model.isFavorite(photo) ? Color.pink : .primary)
+                }
+                .help("Favorite (F)")
+            }
+            ToolbarItem {
+                Button { model.showExifOverlay.toggle() } label: {
+                    Label("Photo Information", systemImage: "info.circle")
+                }
+                .help("Photo Information (I)")
+            }
+            ToolbarItem {
+                Menu {
+                    Toggle("Show Neighboring Photos", isOn: $edgePreviewsEnabled)
+                    Divider()
+                    PhotoContextMenu(photo: photo)
+                } label: {
+                    Label("Photo Actions", systemImage: "ellipsis.circle")
+                }
+            }
+        } else {
+            browserToolbarContent
         }
+    }
 
-        ToolbarItemGroup(placement: .primaryAction) {
-            // A bare spinner here said only "something is happening" — during a
-            // multi-minute NAS import that's the least useful thing it could
-            // say. It carries the live count and a way out instead.
-            if model.isScanning {
-                ScanToolbarStatus(scan: model.scanProgress) { model.cancelScan() }
+    @ToolbarContentBuilder
+    private var browserToolbarContent: some ToolbarContent {
+        ToolbarItem {
+            Button { model.presentOpenPanel() } label: {
+                Label("Add Photos", systemImage: "plus")
             }
-
+            .help("Add a folder or photos (⌘O)")
+        }
+        ToolbarItem {
             Picker("View", selection: viewModeBinding) {
                 ForEach(ViewMode.allCases) { mode in
-                    Image(systemName: mode.systemImage).tag(mode)
+                    Label(mode.label, systemImage: mode.systemImage).tag(mode)
                 }
             }
             .pickerStyle(.segmented)
-            .help("Switch between grid and list")
-
+            .help("Grid, list, or map")
+        }
+        ToolbarItem {
             Menu {
                 Picker("Sort By", selection: sortOrderBinding) {
                     ForEach(SortOrder.allCases) { order in
@@ -218,19 +323,25 @@ struct ContentView: View {
                 .pickerStyle(.inline)
                 Divider()
                 Toggle("Group by Month", isOn: groupBinding)
+                Toggle("Show Filenames", isOn: $showFilenames)
             } label: {
-                Label("Sort", systemImage: "arrow.up.arrow.down")
+                Label("View Options", systemImage: "arrow.up.arrow.down")
             }
-            .help("Sorting and grouping")
-
-            FilterMenu()
-
+            .help("Sort, group, and show filenames")
+        }
+        ToolbarItem { FilterMenu() }
+        ToolbarItem {
+            ActivityToolbarView(warming: model.warming, scan: model.scanProgress,
+                                export: model.exportProgress)
+        }
+        ToolbarItem {
             Button {
-                withAnimation(.easeInOut(duration: 0.2)) { showInspector.toggle() }
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.2)) { showInspector.toggle() }
             } label: {
-                Label("Info", systemImage: "sidebar.right")
+                Label("Inspector", systemImage: "sidebar.right")
             }
-            .help("Toggle the info panel")
+            .help("Show or hide photo information (⌘⌥I)")
+            .keyboardShortcut("i", modifiers: [.command, .option])
         }
     }
 

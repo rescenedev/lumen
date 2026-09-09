@@ -1,0 +1,22 @@
+name: Build and Test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build app, helpers, and test runner
+        run: swift build
+      - name: Run regression suite
+        run: ./Scripts/test.sh
+      - name: Validate scripts
+        run: bash -n Scripts/make_app.sh Scripts/release.sh Scripts/verify_app.sh

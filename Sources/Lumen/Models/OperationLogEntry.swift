@@ -10,6 +10,8 @@ struct OperationLogEntry: Identifiable, Equatable, Sendable {
     let summary: String       // e.g. "★4 · 12 photos"
     let affectedCount: Int
     var undone: Bool
+    var canRevert: Bool = true
+    var unavailableReason: String? = nil
 
     enum Kind: String, Sendable {
         case favorite, rating, label, tag, reject, other

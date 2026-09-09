@@ -61,6 +61,15 @@ let package = Package(
                               "-Xlinker", "Scripts/HelperInfo.plist"])
             ]
         ),
+        .executableTarget(
+            name: "lumen-image-bg",
+            dependencies: ["LumenKit"],
+            path: "Sources/LumenImageBG",
+            linkerSettings: [
+                .unsafeFlags(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
+                              "-Xlinker", "__info_plist", "-Xlinker", "Scripts/HelperInfo.plist"])
+            ]
+        ),
         // Test runner. macOS Command Line Tools (no full Xcode) ship neither
         // XCTest nor swift-testing, so `swift test` can't run here. Instead this
         // is a plain executable with a tiny zero-dependency assertion harness:

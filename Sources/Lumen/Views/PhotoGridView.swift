@@ -6,6 +6,7 @@ import SwiftUI
 struct PhotoGridView: View {
     @Environment(AppModel.self) private var model
     @FocusState private var gridFocused: Bool
+    @AppStorage("lumen.showFilenames") private var showFilenames = false
 
     private var columns: [GridItem] {
         [GridItem(.adaptive(minimum: model.thumbnailSize, maximum: model.thumbnailSize * 1.4),
@@ -94,7 +95,8 @@ struct PhotoGridView: View {
             isFavorite: m.favorite,
             rating: m.rating,
             label: m.label,
-            size: model.thumbnailSize
+            size: model.thumbnailSize,
+            showFilename: showFilenames
         )
         .equatable()
         .id(photo.id)
@@ -103,6 +105,9 @@ struct PhotoGridView: View {
             SelectionInput.click(photo, in: model.visiblePhotos, model: model)
             gridFocused = true
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(photo.filename)
+        .accessibilityAction(named: Text("Open Photo")) { model.openViewer(photo) }
         .contextMenu { PhotoContextMenu(photo: photo) }
     }
 

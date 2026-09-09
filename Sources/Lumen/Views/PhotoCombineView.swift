@@ -109,15 +109,15 @@ struct PhotoCombineView: View {
                         ForEach(BackgroundChoice.allCases) { Text($0.label).tag($0) }
                     }.labelsHidden().frame(width: 130)
                     if layout == .grid {
-                        Text("행").foregroundStyle(.secondary)
-                        TextField("자동", text: $gridRowsText)
+                        Text("Rows").foregroundStyle(.secondary)
+                        TextField("Auto", text: $gridRowsText)
                             .frame(width: 38).multilineTextAlignment(.center)
                             .textFieldStyle(.roundedBorder)
                         Text("\(gridShape.rows)×\(gridShape.cols)")
                             .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 8)
-                    Text("간격").foregroundStyle(.secondary)
+                    Text("Spacing").foregroundStyle(.secondary)
                     Slider(value: $gapPercent, in: 0...10).frame(width: 70)
                     TextField("", value: $gapPercent, format: .number.precision(.fractionLength(0...1)))
                         .frame(width: 38).multilineTextAlignment(.trailing)
@@ -235,10 +235,10 @@ enum CombineSize: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .px1024: return "사진당 1024px"
-        case .px2048: return "사진당 2048px"
-        case .px3000: return "사진당 3000px"
-        case .original: return "원본 해상도(느림)"
+        case .px1024: return "1024px per photo"
+        case .px2048: return "2048px per photo"
+        case .px3000: return "3000px per photo"
+        case .original: return "Original resolution"
         }
     }
     var pixels: Int? {
@@ -274,9 +274,9 @@ enum BackgroundChoice: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .white: return "배경: 흰색"
-        case .black: return "배경: 검정"
-        case .transparent: return "배경: 투명(PNG)"
+        case .white: return "White"
+        case .black: return "Black"
+        case .transparent: return "Transparent (PNG)"
         }
     }
     var cgColor: CGColor {

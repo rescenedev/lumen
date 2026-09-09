@@ -12,6 +12,12 @@ struct FilterMenu: View {
             Toggle("Hide Rejected", isOn: $model.filter.hideRejected)
             Toggle("Has Location", isOn: $model.filter.gpsOnly)
 
+            Picker("Review Status", selection: $model.filter.reviewState) {
+                Text("Any").tag(ReviewState?.none)
+                ForEach(ReviewState.allCases, id: \.self) { state in
+                    Text(state.title).tag(Optional(state))
+                }
+            }
             Picker("Minimum Rating", selection: $model.filter.minRating) {
                 Text("Any").tag(0)
                 ForEach(1...5, id: \.self) { n in

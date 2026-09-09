@@ -43,7 +43,9 @@ final class PhotoGridCellView: NSView {
             CATransaction.commit()
         }
     }
+    var onOpen: (() -> Void)?
     var filename = ""
+    var showFilename = false
     var favorite = false
     var rating = 0
     var labelColor: NSColor?
@@ -58,6 +60,10 @@ final class PhotoGridCellView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        setAccessibilityCustomActions([NSAccessibilityCustomAction(name: "Open Photo") { [weak self] in
+            guard let action = self?.onOpen else { return false }
+            action(); return true
+        }])
         imageLayer.contentsGravity = .resizeAspectFill
         imageLayer.masksToBounds = true
         imageLayer.borderWidth = 1
@@ -123,10 +129,9 @@ final class PhotoGridCellView: NSView {
         let s = bounds.width
         let capH = max(0, bounds.height - s)   // clamp: height can be < width mid-resize
         let thumbRect = NSRect(x: 1, y: capH + 1, width: s - 2, height: s - 2)
-        let inset: CGFloat = selected ? 6 : 0
-        return thumbRect.insetBy(dx: inset, dy: inset)
+        return thumbRect
     }
-    private var photoRadius: CGFloat { selected ? 5 : 8 }
+    private var photoRadius: CGFloat { 5 }
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
@@ -136,6 +141,12 @@ final class PhotoGridCellView: NSView {
     }
 
     func refresh() {
+        var status: [String] = []
+        if selected { status.append("Selected") }
+        if favorite { status.append("Favorite") }
+        if rating > 0 { status.append("\(rating) stars") }
+        if rejected { status.append("Rejected") }
+        setAccessibilityValue(status.joined(separator: ", "))
         layoutCellLayers()
         needsDisplay = true
         overlayLayer.setNeedsDisplay()
@@ -182,10 +193,12 @@ final class PhotoGridCellView: NSView {
         let rect = photoRect
         let clip = NSBezierPath(roundedRect: rect, xRadius: photoRadius, yRadius: photoRadius)
 
-        // Dim the non-selected photos while a selection is active.
-        if selectionActive && !selected {
-            NSColor.black.withAlphaComponent(0.5).setFill()
-            clip.fill()
+        // Selection changes the outline, never the brightness or crop of other photos.
+        if selected {
+            NSColor.controlAccentColor.setStroke()
+            let ring = NSBezierPath(roundedRect: rect.insetBy(dx: 1.5, dy: 1.5), xRadius: 4, yRadius: 4)
+            ring.lineWidth = 3
+            ring.stroke()
         }
 
         // Checkmark badge (top-left) — only while multi-selecting, so a single
@@ -204,9 +217,9 @@ final class PhotoGridCellView: NSView {
 
         // Favorite badge — top-right of the photo.
         if favorite {
-            let bs: CGFloat = 24
+            let bs: CGFloat = 22
             let br = NSRect(x: rect.maxX - bs - 5, y: rect.maxY - bs - 5, width: bs, height: bs)
-            NSColor.systemPink.setFill()
+            NSColor.black.withAlphaComponent(0.5).setFill()
             NSBezierPath(ovalIn: br).fill()
             let h = Badge.heart
             h.draw(in: NSRect(x: br.midX - h.size.width / 2, y: br.midY - h.size.height / 2,
@@ -254,16 +267,18 @@ final class PhotoGridCellView: NSView {
             }
         }
 
-        // Caption band (below the thumbnail): just the filename, centered.
+        guard showFilename else { return }
+
+        // Optional caption band, with room for a readable filename.
         let para = NSMutableParagraphStyle()
         para.lineBreakMode = .byTruncatingMiddle
         para.alignment = .center
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 11),
+            .font: NSFont.systemFont(ofSize: 12),
             .foregroundColor: selected ? NSColor.labelColor : NSColor.secondaryLabelColor,
             .paragraphStyle: para
         ]
-        (filename as NSString).draw(in: NSRect(x: 3, y: capH - 16, width: s - 6, height: 15),
+        (filename as NSString).draw(in: NSRect(x: 3, y: capH - 19, width: s - 6, height: 17),
                                     withAttributes: attrs)
     }
 }
@@ -280,8 +295,14 @@ final class PhotoCollectionItem: NSCollectionViewItem {
     override func loadView() { view = cell }
 
     func configure(photo: Photo, size: CGFloat, selected: Bool, selectionActive: Bool,
-                   favorite: Bool, rating: Int, label: ColorLabel, rejected: Bool) {
+                   favorite: Bool, rating: Int, label: ColorLabel, rejected: Bool, showFilename: Bool = true, onOpen: (() -> Void)? = nil) {
+        cell.onOpen = onOpen
         cell.filename = photo.filename
+        cell.showFilename = showFilename
+        cell.toolTip = photo.filename
+        cell.setAccessibilityElement(true)
+        cell.setAccessibilityRole(.image)
+        cell.setAccessibilityLabel(photo.filename)
         cell.favorite = favorite
         cell.rating = rating
         cell.labelColor = label.nsColor
@@ -357,6 +378,7 @@ final class PhotoCollectionItem: NSCollectionViewItem {
         thumbnailOp?.cancel()   // scrolled away — don't let its stale NAS decode hog the queue
         thumbnailOp = nil
         cell.image = nil
+        cell.onOpen = nil
     }
 
     override var isSelected: Bool {

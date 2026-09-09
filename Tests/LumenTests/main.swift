@@ -63,4 +63,7 @@ thumbnailPreviewAndStoreTests()
 perfProbeTests()
 scopePassTests()
 
+stabilityRemediationTests()
+stabilityIntegrationTests()
+
 exit(Harness.finish())

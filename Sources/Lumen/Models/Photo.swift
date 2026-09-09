@@ -30,10 +30,10 @@ struct Photo: Identifiable, Hashable, Sendable, Codable {
         self.modificationDate = resourceValues.contentModificationDate
     }
 
-    init(url: URL, byteSize: Int64, creationDate: Date?, modificationDate: Date?) {
+    init(url: URL, byteSize: Int64, creationDate: Date?, modificationDate: Date?, originalFilename: String? = nil) {
         self.url = url
-        self.filename = url.lastPathComponent
-        self.fileExtension = url.pathExtension.lowercased()
+        self.filename = originalFilename ?? url.lastPathComponent
+        self.fileExtension = originalFilename.map { ($0 as NSString).pathExtension.lowercased() } ?? url.pathExtension.lowercased()
         self.byteSize = byteSize
         self.creationDate = creationDate
         self.modificationDate = modificationDate

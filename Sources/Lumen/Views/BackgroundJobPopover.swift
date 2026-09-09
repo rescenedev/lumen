@@ -38,6 +38,8 @@ struct BackgroundJobPopover: View {
     /// contradict itself.
     var showsFailureSection = true
     let failures: [JobFailure]
+    var totalFailureCount: Int? = nil
+    private var failureCount: Int { totalFailureCount ?? failures.count }
     let restart: RestartAction
     let rebuild: RebuildAction
     var onRetry: () -> Void
@@ -50,7 +52,7 @@ struct BackgroundJobPopover: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
-            if !failures.isEmpty {
+            if failureCount > 0 {
                 failureList
                 Divider()
             } else if showsFailureSection {
@@ -115,7 +117,7 @@ struct BackgroundJobPopover: View {
 
     private var failureList: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("\(failures.count.formatted()) failed")
+            Text("\(failureCount.formatted()) failed" + (failureCount > failures.count ? " · showing \(failures.count)" : ""))
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 14)
@@ -127,7 +129,7 @@ struct BackgroundJobPopover: View {
                 // bounds — which costs correctness (empty popover in offscreen
                 // rendering) for a saving that does not exist at this size.
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(failures) { failure in
+                    ForEach(failures.prefix(JobFailureLog.maxPerKind)) { failure in
                         FailureRow(failure: failure) { onReveal(failure) }
                         Divider().padding(.leading, 14)
                     }
@@ -151,10 +153,11 @@ struct BackgroundJobPopover: View {
                     .help("Discard what has been built and start from zero")
             }
             Spacer()
-            if !failures.isEmpty {
+            if failureCount > 0 {
                 Button("Clear", action: onClear)
                     .help("Forget these records without retrying")
-                Button("Retry \(failures.count.formatted())", action: onRetry)
+                Button("Retry \(failureCount.formatted())", action: onRetry)
+                    .disabled(isRunning)
                     .keyboardShortcut(.defaultAction)
             } else {
                 Button(restart.title, action: restart.action)

@@ -23,11 +23,12 @@ final class AppModel {
     private var assetAlbumPhotos: [Photo] = [] { didSet { assetsVersion &+= 1 } }
     @ObservationIgnored private var currentAssetAlbumId: String?
 
-    // Cheap monotonic counters used to invalidate memoized derived collections.
-    @ObservationIgnored private var libraryVersion = 0
-    @ObservationIgnored private var albumsVersion = 0
-    @ObservationIgnored private var indexVersion = 0
-    @ObservationIgnored private var assetsVersion = 0
+    // Observed version counters keep cached getters subscribed even on cache hits.
+    // Ignoring these drops SwiftUI dependencies after the first cached read.
+    private var libraryVersion = 0
+    private var albumsVersion = 0
+    private var indexVersion = 0
+    private var assetsVersion = 0
 
     // Navigation / filtering
     /// What the sidebar highlights — updates instantly so keyboard navigation
@@ -80,7 +81,60 @@ final class AppModel {
         switch committedSidebar {
         case .photosAlbum: return assetAlbumPhotos
         case .photosLibrary: return assetPhotos
-        default: return allPhotos
+        case .folder, .duplicates: return allPhotos
+        default: return combinedPhotos
+        }
+    }
+
+    @ObservationIgnored private var combinedCache: [Photo] = []
+    @ObservationIgnored private var combinedKey = (-1, -1)
+    private var combinedPhotos: [Photo] {
+        let key = (libraryVersion, assetsVersion)
+        if key != combinedKey {
+            combinedCache = PhotoSources.combined(files: allPhotos, assets: assetPhotos, albumAssets: assetAlbumPhotos)
+            combinedKey = key
+        }
+        return combinedCache
+    }
+
+    private func installAssetLocations(_ photos: [Photo]) {
+        Task {
+            let index = await Task.detached(priority: .utility) {
+                var result: [String: ExifInfo] = [:]
+                for photo in photos {
+                    if let asset = PhotosImageLoader.shared.phAsset(for: photo.url) {
+                        result[photo.url.path] = ExifInfo(pixelWidth: asset.pixelWidth, pixelHeight: asset.pixelHeight,
+                            dateTaken: asset.creationDate, latitude: asset.location?.coordinate.latitude,
+                            longitude: asset.location?.coordinate.longitude)
+                    }
+                }
+                return result
+            }.value
+            guard photosAccess == .authorized || photosAccess == .limited else { return }
+            var updated = exif
+            for (path, info) in index where updated[path] == nil { updated[path] = info }
+            exif = updated
+        }
+    }
+
+    @ObservationIgnored private var photosAccessEpoch = 0
+    func recheckPhotosAccess() {
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if status == .authorized || status == .limited {
+            if photosAccess == .denied { photosAccess = .unknown }
+            loadPhotosLibraryIfNeeded()
+        } else if (status == .denied || status == .restricted),
+                  photosAccess == .authorized || photosAccess == .limited || photosAccess == .loading {
+            photosAccessEpoch += 1
+            assetPhotos = []; assetAlbumPhotos = []; photosAlbums = []
+            currentAssetAlbumId = nil; photosAccess = .denied
+            isLoadingAssetScope = false
+            PhotosLibraryService.invalidateAssetCache()
+            if currentViewerPhoto?.isAsset == true { closeViewer() }
+            selection = Set(selection.filter { $0.scheme != Photo.assetScheme })
+            if selectionAnchor?.scheme == Photo.assetScheme { selectionAnchor = nil }
+            FullImageLoader.shared.clear(); ThumbnailCache.shared.clear()
+            recomputeMetaCounts()
         }
     }
 
@@ -91,10 +145,12 @@ final class AppModel {
         // the guard), so a second call is gated out before the Task starts — no
         // re-entrant duplicate fetch. The Task inherits @MainActor, so its
         // post-await assignments below run on the main actor.
-        guard assetPhotos.isEmpty, photosAccess != .loading, photosAccess != .denied else { return }
+        guard assetPhotos.isEmpty, photosAccess != .loading, photosAccess != .authorized, photosAccess != .limited else { return }
         photosAccess = .loading
+        let epoch = photosAccessEpoch
         Task {
             let status = await PhotosLibraryService.authorize()
+            guard epoch == photosAccessEpoch else { return }
             switch status {
             case .authorized, .limited:
                 // Follow the library, don't just snapshot it: the observer used
@@ -106,9 +162,19 @@ final class AppModel {
                 }
                 PhotosLibraryObserver.shared.start()
                 let photos = await PhotosLibraryService.fetchAllImages()
+                guard epoch == photosAccessEpoch else { return }
+                let currentAccess = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+                guard currentAccess == .authorized || currentAccess == .limited else { recheckPhotosAccess(); return }
                 self.assetPhotos = photos
-                self.photosAccess = (status == .limited) ? .limited : .authorized
-                self.photosAlbums = await PhotosLibraryService.fetchAlbums()
+                self.recomputeMetaCounts()
+                self.installAssetLocations(photos)
+                self.photosAccess = (currentAccess == .limited) ? .limited : .authorized
+                let albums = await PhotosLibraryService.fetchAlbums()
+                guard epoch == photosAccessEpoch else { return }
+                self.photosAlbums = albums
+                if case .photosAlbum(let id) = committedSidebar {
+                    self.currentAssetAlbumId = nil; self.loadPhotosAlbum(id)
+                }
             default:
                 self.photosAccess = .denied
             }
@@ -122,6 +188,7 @@ final class AppModel {
     // MARK: Photos library refresh
 
     private(set) var isRefreshingPhotos = false
+    @ObservationIgnored private var photosRefreshPending = false
     @ObservationIgnored private var photosRefreshWork: DispatchWorkItem?
 
     /// A PhotoKit change arrived. Debounced: importing a burst into Photos
@@ -144,13 +211,17 @@ final class AppModel {
             loadPhotosLibraryIfNeeded()
             return
         }
-        guard !isRefreshingPhotos else { return }
+        guard !isRefreshingPhotos else { photosRefreshPending = true; return }
         isRefreshingPhotos = true
+        let epoch = photosAccessEpoch
         Task {
             PhotosLibraryService.invalidateAssetCache()
             let photos = await PhotosLibraryService.fetchAllImages()
             let albums = await PhotosLibraryService.fetchAlbums()
+            guard epoch == photosAccessEpoch, self.photosAccess == .authorized || self.photosAccess == .limited else { self.isRefreshingPhotos = false; return }
             self.assetPhotos = photos
+            self.recomputeMetaCounts()
+            self.installAssetLocations(photos)
             self.photosAlbums = albums
             // Re-fetch the open album too, or the grid keeps showing the old
             // contents of the very scope the user is looking at.
@@ -159,6 +230,7 @@ final class AppModel {
                 self.loadPhotosAlbum(open)
             }
             self.isRefreshingPhotos = false
+            if photosRefreshPending { photosRefreshPending = false; refreshPhotosLibrary(announce: false) }
             if announce {
                 self.showToast("Photos library refreshed · \(photos.count.formatted()) photos")
             }
@@ -172,10 +244,13 @@ final class AppModel {
         currentAssetAlbumId = id
         assetAlbumPhotos = []
         isLoadingAssetScope = true
+        let epoch = photosAccessEpoch
         Task {
             let photos = await PhotosLibraryService.fetchAssets(inAlbumId: id)
-            if self.currentAssetAlbumId == id {
+            if self.currentAssetAlbumId == id, epoch == photosAccessEpoch,
+               photosAccess == .authorized || photosAccess == .limited {
                 self.assetAlbumPhotos = photos
+                self.recomputeMetaCounts()
                 self.isLoadingAssetScope = false
             }
         }
@@ -192,9 +267,9 @@ final class AppModel {
 
     var sortOrder: SortOrder = .dateNewest { didSet { persistSettings() } }
     var searchText = ""
-    var thumbnailSize: Double = 320
+    var thumbnailSize: Double = 180 { didSet { persistSettings() } }
     var filter = FilterState()
-    var groupByMonth = false
+    var groupByMonth = false { didSet { persistSettings() } }
 
     // Presentation + multi-selection
     var viewMode: ViewMode = .grid { didSet { persistSettings() } }
@@ -239,13 +314,17 @@ final class AppModel {
         guard updateCheckTask == nil else { return }
         updateCheckTask = Task {
             defer { updateCheckTask = nil }
-            let info = await UpdateChecker.check()
-            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: updateCheckKey)
-            if let info {
+            let result = await UpdateChecker.check()
+            switch result {
+            case .update(let info):
+                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: updateCheckKey)
                 availableUpdate = info
                 updateBannerDismissed = false
-            } else if force {
-                showToast(String(localized: "You’re on the latest version (\(UpdateChecker.currentVersion)).", bundle: .lumen))
+            case .current:
+                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: updateCheckKey)
+                if force { showToast("You’re on the latest version (\(UpdateChecker.currentVersion)).") }
+            case .failed(let message):
+                if force { showToast("Couldn’t check for updates: \(message)", duration: 8) }
             }
         }
     }
@@ -326,12 +405,20 @@ final class AppModel {
     /// Called after the editor writes. Refreshes caches/grid so the result shows.
     func didEdit(source: URL, output: URL, overwrote: Bool) {
         if overwrote {
-            // Same path, new pixels → drop cached decodes and force the grid to
-            // re-request thumbnails.
             ThumbnailCache.shared.clear()
             FullImageLoader.shared.clear()
-            allPhotos = allPhotos            // bump libraryVersion → grid reloads
-            showToast(String(localized: "Original replaced with the edit · \(source.lastPathComponent)", bundle: .lumen))
+            Task {
+                let refreshed = await Task.detached(priority: .utility) { () -> Photo? in
+                    guard let values = try? source.resourceValues(forKeys: [.fileSizeKey, .creationDateKey, .contentModificationDateKey]) else { return nil }
+                    return Photo(url: source, resourceValues: values)
+                }.value
+                guard let refreshed else { showToast("The edit was saved, but its file information could not be refreshed."); return }
+                allPhotos = allPhotos.map { $0.url == source ? refreshed : $0 }
+                viewerPhotos = viewerPhotos.map { $0.url == source ? refreshed : $0 }
+                exif.removeValue(forKey: source.path)
+                persistLibraryCache(); ensureExifIndex()
+                showToast("Original replaced with the edit · \(source.lastPathComponent)")
+            }
         } else {
             revealNewFile(output)            // add + select + scroll to the new copy
             showToast(String(localized: "Edit saved · \(output.lastPathComponent)", bundle: .lumen))
@@ -388,6 +475,9 @@ final class AppModel {
     /// popover. Mirrors `JobFailureLog` (which the worker threads write) onto
     /// the main actor so SwiftUI can observe it.
     private(set) var jobFailures: [JobFailure] = []
+    private(set) var jobFailureCounts: [JobFailure.Kind: Int] = [:]
+    private(set) var jobProgress: [String: JobFailureLog.Progress] = [:]
+    private(set) var jobLogIssue: String?
 
     func failures(_ kind: JobFailure.Kind) -> [JobFailure] {
         jobFailures.filter { $0.kind == kind }
@@ -402,15 +492,19 @@ final class AppModel {
             try? await Task.sleep(for: .milliseconds(400))
             guard let self else { return }
             self.failureRefreshTask = nil
-            self.jobFailures = JobFailureLog.shared.all()
+            self.loadJobFailures()
         }
     }
 
-    func loadJobFailures() { jobFailures = JobFailureLog.shared.all() }
+    func loadJobFailures() {
+        let snapshot = JobFailureLog.shared.snapshot()
+        jobFailures = snapshot.sample; jobFailureCounts = snapshot.counts
+        jobProgress = snapshot.progress; jobLogIssue = snapshot.error
+    }
 
     func clearFailures(_ kind: JobFailure.Kind) {
         JobFailureLog.shared.clear(kind: kind)
-        jobFailures = JobFailureLog.shared.all()
+        loadJobFailures()
     }
 
     /// Re-run the failed photos of one job.
@@ -421,11 +515,10 @@ final class AppModel {
     /// again". That keeps one code path doing the work instead of a second,
     /// subtly different retry path.
     func retryFailures(_ kind: JobFailure.Kind) {
-        let paths = Set(failures(kind).map(\.path))
+        let paths = JobFailureLog.shared.pendingPaths(kind: kind)
         guard !paths.isEmpty else { return }
-        JobFailureLog.shared.clear(kind: kind, paths: paths)
-        jobFailures = JobFailureLog.shared.all()
-
+        if kind == .metadata && isIndexingExif { showToast("Wait for the current metadata pass before retrying."); return }
+        // Keep the retry set durable until each photo succeeds.
         switch kind {
         case .metadata:
             // Failed reads were cached as empty entries so the main pass would
@@ -461,7 +554,7 @@ final class AppModel {
     /// NAS — the caller confirms first.
     func rebuildThumbnailCache() {
         JobFailureLog.shared.clear(kind: .thumbnail)
-        jobFailures = JobFailureLog.shared.all()
+        loadJobFailures()
         ThumbnailCache.shared.cancelWarming()
         ThumbnailCache.shared.clear()          // memory
         Task.detached(priority: .utility) {
@@ -480,7 +573,7 @@ final class AppModel {
             return
         }
         JobFailureLog.shared.clear(kind: .metadata)
-        jobFailures = JobFailureLog.shared.all()
+        loadJobFailures()
         exif = [:]
         persistExifCache()
         ensureExifIndex()
@@ -498,7 +591,19 @@ final class AppModel {
     var confirmBeforeDelete = true { didSet { persistSettings() } }
     var slideshowInterval: Double = 3.5 { didSet { persistSettings() } }
 
-    @ObservationIgnored private let store = MetadataStore()
+    @ObservationIgnored private let store: MetadataStore
+    private(set) var storageIssue: String?
+    private(set) var isStorageBusy = false
+    private(set) var lastBackup: URL?
+    var showRecovery = false
+    private(set) var recoveryBatches: [DeletionBatch] = []
+    private(set) var recoveryError: String?
+    private(set) var pendingRenameCount = 0
+    private(set) var isFileOperationBusy = false
+    private(set) var isCacheBusy = false
+    private(set) var cacheBytes: Int64 = 0
+    private(set) var cacheFileCount = 0
+    private(set) var cacheIssue: String?
     @ObservationIgnored private var watcher: FolderWatcher?
     @ObservationIgnored private let recentKey = "lumen.recentRoots"
 
@@ -506,14 +611,22 @@ final class AppModel {
     private(set) var pendingCrashReport: URL?
     var showCrashReportAlert = false
 
-    init() {
+    init(store: MetadataStore = MetadataStore(), restoreState: Bool = true) {
+        self.store = store
         albums = store.albums
+        storageIssue = store.storageError
+        guard restoreState else { return }
+        store.onStorageChange = { [weak self] issue in
+            Task { @MainActor in self?.storageIssue = issue }
+        }
+        scheduleMetadataBackup()
         store.onFirstWriteFailure = { [weak self] in
             Task { @MainActor in
                 self?.showToast(String(localized: "Couldn’t save metadata changes — check disk space (favorites/albums may not persist).", bundle: .lumen))
             }
         }
         loadSettings()
+        recheckPhotosAccess()
         if let report = CrashReporter.pendingReports().first {
             pendingCrashReport = report
             showCrashReportAlert = true
@@ -522,13 +635,119 @@ final class AppModel {
         // Failures survive a quit — "저번에 실패한 곳" is only answerable if the
         // previous session's record is still there on the next launch.
         loadJobFailures()
+        loadRecoveryBatches()
         reopenRecentFolders()
+        recoverPendingRenames()
         refreshOfflineRoots()
         observeVolumeMounts()
         // Demo/screenshot hook: auto-open a folder on launch (no effect normally).
         if let demo = ProcessInfo.processInfo.environment["LUMEN_OPEN_FOLDER"] {
             importURLs([URL(fileURLWithPath: demo)])
         }
+    }
+
+    func scheduleMetadataBackup() {
+        guard store.isPersistent, store.storageError == nil else { return }
+        let queue = store.databaseQueue
+        let directory = AppDirectories.lumenSupport().appendingPathComponent("Backups")
+        Task {
+            do {
+                let backup = try await Task.detached(priority: .utility) {
+                    try MetadataBackup.automatic(from: queue, directory: directory)
+                }.value
+                self.lastBackup = backup
+            } catch { self.showToast("Metadata backup failed: \(error.localizedDescription)", duration: 8) }
+        }
+    }
+
+    func retryMetadataStorage() {
+        guard !isStorageBusy, !isFileOperationBusy, !isScanning else { return }
+        isStorageBusy = true
+        Task {
+            defer { isStorageBusy = false; recoverPendingRenames() }
+            do {
+                try await store.retryStorageAccess()
+                storageIssue = nil; albums = store.albums
+                recomputeMetaCounts(); bumpMeta()
+                scheduleMetadataBackup()
+            } catch { storageIssue = error.localizedDescription }
+        }
+    }
+
+    func exportMetadataBackup() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Lumen-Metadata.sqlite"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard store.isPersistent else { showToast("Restore storage before creating a backup."); return }
+        let queue = store.databaseQueue
+        isStorageBusy = true
+        Task {
+            defer { isStorageBusy = false }
+            do {
+                try await Task.detached(priority: .userInitiated) { try MetadataBackup.create(from: queue, to: url) }.value
+                lastBackup = url
+                showToast("Metadata backup saved")
+            } catch { showToast("Backup failed: \(error.localizedDescription)", duration: 8) }
+        }
+    }
+
+    func restoreMetadataBackup() {
+        guard !isStorageBusy, !isScanning, !isFileOperationBusy else { showToast("Wait for the current import or recovery to finish."); return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false; panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let alert = NSAlert()
+        alert.messageText = "Restore metadata from this backup?"
+        alert.informativeText = "Ratings, tags, albums, and review progress will return to the backup. The current database is kept in Recovery. Photo files are not changed."
+        alert.addButton(withTitle: "Restore"); alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        isStorageBusy = true
+        Task {
+            defer { isStorageBusy = false; recoverPendingRenames() }
+            do {
+                try await store.restore(from: url)
+                storageIssue = nil
+                albums = store.albums
+                recomputeMetaCounts(); bumpMeta()
+                showToast("Metadata restored")
+            } catch { showToast("Restore failed: \(error.localizedDescription)", duration: 10) }
+        }
+    }
+
+    func refreshCacheUsage(trim: Bool = false) {
+        guard !isCacheBusy else { return }
+        isCacheBusy = true
+        let gib = UserDefaults.standard.object(forKey: "lumen.cacheBudgetGiB") as? Int ?? 10
+        let limit = trim && gib > 0 ? Int64(gib) * 1024 * 1024 * 1024 : -1
+        Task {
+            defer { isCacheBusy = false }
+            do {
+                let usage = try await Task.detached(priority: .utility) { try ThumbnailCache.shared.maintainDisk(maximumBytes: limit) }.value
+                cacheBytes = usage.bytes; cacheFileCount = usage.files; cacheIssue = nil
+            } catch { cacheIssue = error.localizedDescription }
+        }
+    }
+
+    func clearThumbnailCache() {
+        guard !isCacheBusy else { return }
+        isCacheBusy = true
+        ThumbnailCache.shared.cancelWarming()
+        warming.update(remaining: 0, total: 0, currentPath: nil)
+        Task {
+            defer { isCacheBusy = false }
+            do {
+                try await Task.detached(priority: .utility) { try ThumbnailCache.shared.clearDiskReportingErrors() }.value
+                cacheBytes = 0; cacheFileCount = 0; cacheIssue = nil
+                loadJobFailures()
+                allPhotos = allPhotos
+                showToast("Thumbnail cache cleared. Visible photos rebuild as needed.")
+            } catch { cacheIssue = error.localizedDescription }
+        }
+    }
+
+    func revealMetadataBackups() {
+        let dir = AppDirectories.lumenSupport().appendingPathComponent("Backups")
+        NSWorkspace.shared.activateFileViewerSelecting([dir])
     }
 
     // MARK: - Crash reporting (user-initiated only)
@@ -561,7 +780,10 @@ final class AppModel {
     /// refresh the derived favorite/label counts + the visible grid.
     func undoOperation(_ id: Int64) {
         let affected = store.undoOperation(id)
-        guard !affected.isEmpty else { return }
+        guard !affected.isEmpty else {
+            showToast(store.lastUndoError ?? "This action could not be reverted.")
+            return
+        }
         albums = store.albums
         recomputeMetaCounts()
         bumpMeta()
@@ -578,7 +800,10 @@ final class AppModel {
     func label(_ photo: Photo) -> ColorLabel { meta(photo).label }
     func tags(_ photo: Photo) -> [String] { meta(photo).tags }
 
-    private func bumpMeta() { metaRevision &+= 1 }
+    private func bumpMeta() {
+        if !store.lastWriteSucceeded { recomputeMetaCounts(); albums = store.albums }
+        metaRevision &+= 1
+    }
 
     func toggleFavorite(_ photo: Photo) {
         setFavorite([photo], !isFavorite(photo))
@@ -591,6 +816,7 @@ final class AppModel {
     }
 
     func setFavorite(_ photos: [Photo], _ value: Bool) {
+        guard !isFileOperationBusy, !isStorageBusy else { return }
         guard !photos.isEmpty else { return }
         let changing = photos.filter { isFavorite($0) != value }
         store.update(paths: changing.map { $0.url.path },
@@ -615,6 +841,7 @@ final class AppModel {
     }
 
     func setRating(_ value: Int, for photos: [Photo]) {
+        guard !isFileOperationBusy, !isStorageBusy else { return }
         store.update(paths: photos.map { $0.url.path },
                      logAs: (.rating, value == 0 ? "Cleared rating" : "Rated ★\(value)")) { $0.rating = value }
         bumpMeta()
@@ -625,6 +852,7 @@ final class AppModel {
     func isRejected(_ photo: Photo) -> Bool { meta(photo).rejected }
 
     func toggleRejected(_ photos: [Photo]) {
+        guard !isFileOperationBusy, !isStorageBusy else { return }
         guard !photos.isEmpty else { return }
         let shouldReject = photos.contains { !isRejected($0) }
         store.update(paths: photos.map { $0.url.path },
@@ -633,6 +861,7 @@ final class AppModel {
     }
 
     func setLabel(_ label: ColorLabel, for photos: [Photo]) {
+        guard !isFileOperationBusy, !isStorageBusy else { return }
         let changing = photos.filter { self.label($0) != label }
         for photo in changing {
             let old = self.label(photo)
@@ -645,6 +874,7 @@ final class AppModel {
     }
 
     func addTag(_ tag: String, to photos: [Photo]) {
+        guard !isFileOperationBusy, !isStorageBusy else { return }
         let clean = tag.trimmingCharacters(in: .whitespaces)
         guard !clean.isEmpty else { return }
         store.update(paths: photos.map { $0.url.path },
@@ -655,9 +885,20 @@ final class AppModel {
     }
 
     func removeTag(_ tag: String, from photos: [Photo]) {
+        guard !isFileOperationBusy, !isStorageBusy else { return }
         store.update(paths: photos.map { $0.url.path },
                      logAs: (.tag, "Untagged “\(tag)”")) { $0.tags.removeAll { $0 == tag } }
         bumpMeta()
+    }
+
+    @ObservationIgnored private var metadataMembershipKey = (-1, -1)
+    @ObservationIgnored private var metadataMembershipCache: Set<String> = []
+    private var metadataMembership: Set<String> {
+        let key = (libraryVersion, assetsVersion)
+        if key != metadataMembershipKey {
+            metadataMembershipCache = Set(combinedPhotos.map { $0.url.path }); metadataMembershipKey = key
+        }
+        return metadataMembershipCache
     }
 
     @ObservationIgnored private var allTagsCache: [(tag: String, count: Int)] = []
@@ -667,9 +908,16 @@ final class AppModel {
     /// the whole metadata mirror and sorts, and SidebarView.tagsSection calls this
     /// on every body evaluation, not just when a tag actually changes.
     func allTags() -> [(tag: String, count: Int)] {
-        if allTagsCacheKey == metaRevision { return allTagsCache }
-        allTagsCache = store.allTags()
-        allTagsCacheKey = metaRevision
+        var hasher = Hasher(); hasher.combine(metaRevision); hasher.combine(libraryVersion); hasher.combine(assetsVersion)
+        let key = hasher.finalize()
+        if allTagsCacheKey == key { return allTagsCache }
+        let membership = metadataMembership
+        var counts: [String: Int] = [:]
+        for (path, meta) in store.items where membership.contains(path) {
+            for tag in meta.tags { counts[tag, default: 0] += 1 }
+        }
+        allTagsCache = counts.map { (tag: $0.key, count: $0.value) }.sorted { $0.tag.localizedStandardCompare($1.tag) == .orderedAscending }
+        allTagsCacheKey = key
         return allTagsCache
     }
 
@@ -718,6 +966,8 @@ final class AppModel {
                                                      : ThumbnailCache.localWarmLanes)
         ThumbnailCache.shared.warmDiskCache(entries) { [weak self] remaining, total, path in
             self?.warming.update(remaining: remaining, total: total, currentPath: path)
+            self?.refreshJobFailures()
+            if remaining == 0 { self?.refreshCacheUsage(trim: true) }
         }
         sweepStaleThumbnailsIfDue(entries)
     }
@@ -766,13 +1016,13 @@ final class AppModel {
     private func recomputeMetaCounts() {
         var favorites = 0
         var labels: [ColorLabel: Int] = [:]
-        let index = photoByID
+        let membership = metadataMembership
         for (path, m) in store.items {
             guard m.favorite || m.label != .none else { continue }
             // URL(filePath:directoryHint:), NEVER URL(fileURLWithPath:) — the
             // latter stats the path to sniff directories, ~7ms each on a NAS
             // (a few hundred favorited photos would freeze the main thread).
-            guard index[URL(filePath: path, directoryHint: .notDirectory)] != nil else { continue }
+            guard membership.contains(path) else { continue }
             if m.favorite { favorites += 1 }
             if m.label != .none { labels[m.label, default: 0] += 1 }
         }
@@ -783,21 +1033,25 @@ final class AppModel {
     // MARK: - Albums
 
     func createAlbum(named name: String, with photos: [Photo] = []) {
+        guard !isFileOperationBusy, !isStorageBusy else { return }
         let album = store.addAlbum(named: name.isEmpty ? "Untitled Album" : name)
         if !photos.isEmpty { store.addToAlbum(album.id, paths: photos.map { $0.url.path }) }
         albums = store.albums
     }
 
     func renameAlbum(_ id: UUID, to name: String) {
+        guard !isFileOperationBusy, !isStorageBusy else { return }
         store.renameAlbum(id, to: name); albums = store.albums
     }
 
     func deleteAlbum(_ id: UUID) {
+        guard !isFileOperationBusy, !isStorageBusy else { return }
         if selectedSidebar == .album(id) { selectedSidebar = .allPhotos }
         store.deleteAlbum(id); albums = store.albums
     }
 
     func addToAlbum(_ id: UUID, photos: [Photo]) {
+        guard !isFileOperationBusy, !isStorageBusy else { return }
         store.addToAlbum(id, paths: photos.map { $0.url.path }); albums = store.albums
     }
 
@@ -810,7 +1064,75 @@ final class AppModel {
     }
 
     func removeFromAlbum(_ id: UUID, photos: [Photo]) {
+        guard !isFileOperationBusy, !isStorageBusy else { return }
         store.removeFromAlbum(id, paths: photos.map { $0.url.path }); albums = store.albums
+    }
+
+    private(set) var reviewProgress = ReviewProgress()
+    private(set) var isReviewing = false
+    @ObservationIgnored private var reviewProgressTask: Task<Void, Never>?
+
+    func refreshReviewProgress() {
+        guard viewerIndex != nil else { return }
+        reviewProgressTask?.cancel()
+        let photos = viewerPhotos, catalog = store.catalog, metadata = store.items
+        reviewProgressTask = Task {
+            let value = await Task.detached(priority: .utility) {
+                PhotoReview.progress(photos, catalog: catalog, metadata: metadata)
+            }.value
+            if !Task.isCancelled { reviewProgress = value }
+        }
+    }
+
+    var canResumeReview: Bool { UserDefaults.standard.string(forKey: "lumen.review.photo") != nil }
+    func reviewState(_ photo: Photo) -> ReviewState { store.catalog[photo.url.path]?.reviewState ?? .unreviewed }
+    func importedAt(_ photo: Photo) -> Date? { store.catalog[photo.url.path]?.importedAt }
+
+    func setReviewState(_ state: ReviewState, photos: [Photo], advance: Bool = false) {
+        guard !isFileOperationBusy, !isStorageBusy else { return }
+        guard store.setReview(state, paths: photos.map { $0.url.path }) else { return }
+        isReviewing = true
+        bumpMeta()
+        refreshReviewProgress()
+        if let current = currentViewerPhoto { saveReviewPosition(current) }
+        if advance, let i = viewerIndex {
+            let following = viewerPhotos.indices.dropFirst(i + 1)
+            if let next = following.first(where: { reviewState(viewerPhotos[$0]) == .unreviewed }) {
+                viewerIndex = next; saveReviewPosition(viewerPhotos[next])
+            } else { showToast("No unreviewed photos remain after this photo.") }
+        }
+    }
+
+    func startReview() {
+        guard let first = visiblePhotos.first(where: { reviewState($0) == .unreviewed }) ?? visiblePhotos.first else { return }
+        isReviewing = true
+        openViewer(first); saveReviewPosition(first); refreshReviewProgress()
+    }
+
+    private func saveReviewPosition(_ photo: Photo) {
+        UserDefaults.standard.set(photo.url.absoluteString, forKey: "lumen.review.photo")
+        if let data = try? JSONEncoder().encode(committedSidebar) {
+            UserDefaults.standard.set(data, forKey: "lumen.review.scope")
+        }
+    }
+
+    func resumeReview() {
+        guard let value = UserDefaults.standard.string(forKey: "lumen.review.photo"), let url = URL(string: value),
+              let data = UserDefaults.standard.data(forKey: "lumen.review.scope"),
+              let scope = try? JSONDecoder().decode(SidebarItem.self, from: data) else { return }
+        selectedSidebar = scope
+        Task {
+            for _ in 0..<100 {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard selectedSidebar == scope else { return }
+                let photos = visiblePhotos
+                if !isSortingVisible, committedSidebar == scope, let photo = photos.first(where: { $0.id == url }) {
+                    isReviewing = true
+                    openViewer(photo); refreshReviewProgress(); return
+                }
+            }
+            showToast("This review photo is unavailable in the current source or filters.")
+        }
     }
 
     // MARK: - Derived collections
@@ -833,9 +1155,11 @@ final class AppModel {
     @ObservationIgnored private var fileTypesCache: [String] = []
     @ObservationIgnored private var fileTypesCacheKey = -1
     var availableFileTypes: [String] {
-        if libraryVersion == fileTypesCacheKey { return fileTypesCache }
-        fileTypesCache = Set(allPhotos.map { $0.fileExtension }).sorted()
-        fileTypesCacheKey = libraryVersion
+        var hasher = Hasher(); hasher.combine(libraryVersion); hasher.combine(assetsVersion)
+        let key = hasher.finalize()
+        if key == fileTypesCacheKey { return fileTypesCache }
+        fileTypesCache = Set(combinedPhotos.map { $0.fileExtension }).filter { !$0.isEmpty }.sorted()
+        fileTypesCacheKey = key
         return fileTypesCache
     }
 
@@ -861,14 +1185,14 @@ final class AppModel {
                               metaByPath: Self.scopeNeedsMeta(scope) ? store.items : [:],
                               duplicatePaths: duplicatePaths,
                               albumPaths: albumPaths,
-                              byFolder: directPhotosByFolder)
+                              byFolder: directPhotosByFolder, catalog: store.catalog, exif: exif)
     }
 
     /// Whether the scope's membership test reads per-photo metadata (the pass
     /// then needs the metadata mirror snapshot).
     nonisolated static func scopeNeedsMeta(_ scope: SidebarItem) -> Bool {
         switch scope {
-        case .favorites, .label, .tag: return true
+        case .favorites, .label, .tag, .recentlyAdded: return true
         default: return false
         }
     }
@@ -895,6 +1219,8 @@ final class AppModel {
         duplicatePaths: Set<String>,
         albumPaths: [String]?,
         byFolder: [String: [Photo]],
+        catalog: [String: PhotoCatalogEntry] = [:],
+        exif: [String: ExifInfo] = [:],
         now: Date = Date(),
         calendar: Calendar = Calendar.current
     ) -> [Photo] {
@@ -904,12 +1230,11 @@ final class AppModel {
         case .favorites:
             return photos.filter { metaByPath[$0.url.path]?.favorite ?? false }
         case .recentlyAdded:
-            let cutoff = now.addingTimeInterval(-30 * 24 * 3600)
-            return photos.filter { ($0.creationDate ?? .distantPast) >= cutoff }
+            return photos.filter { PhotoTimeline.recentlyImported($0, catalog: catalog, now: now) }
         case .onThisDay:
             let today = calendar.dateComponents([.month, .day], from: now)
             return photos.filter {
-                guard let date = $0.creationDate else { return false }
+                guard let date = PhotoTimeline.captureDate($0, exif: exif) else { return false }
                 let c = calendar.dateComponents([.month, .day], from: date)
                 return c.month == today.month && c.day == today.day
             }
@@ -948,10 +1273,10 @@ final class AppModel {
     // (Computed: @ObservationIgnored is only meaningful on stored properties.)
     private var viewDependsOnMeta: Bool {
         switch committedSidebar {
-        case .favorites, .label, .tag: return true
+        case .favorites, .label, .tag, .recentlyAdded: return true
         default: break
         }
-        if filter.favoritesOnly || filter.minRating > 0 || filter.label != nil { return true }
+        if filter.favoritesOnly || filter.minRating > 0 || filter.label != nil || filter.reviewState != nil { return true }
         // Search can match tags.
         return !searchText.trimmingCharacters(in: .whitespaces).isEmpty
     }
@@ -960,6 +1285,8 @@ final class AppModel {
     /// background indexing pass shouldn't reload a plain folder/All-Photos grid.
     private var viewDependsOnExif: Bool {
         if case .duplicates = committedSidebar { return true }
+        if case .onThisDay = committedSidebar { return true }
+        if !isIndexingExif && (sortOrder == .dateNewest || sortOrder == .dateOldest || groupByMonth) { return true }
         if filter.gpsOnly || filter.camera != nil { return true }
         return !searchText.trimmingCharacters(in: .whitespaces).isEmpty
     }
@@ -1023,7 +1350,7 @@ final class AppModel {
                                     names: query.isEmpty ? [:] : lowerNames,
                                     cams: query.isEmpty ? [:] : lowerCameras,
                                     tags: lowercasedTags(query: query),
-                                    metaByPath: store.items, exif: exif)
+                                    metaByPath: store.items, exif: exif, catalog: store.catalog)
     }
 
     private func lowercasedTags(query: String) -> [String: [String]] {
@@ -1039,7 +1366,8 @@ final class AppModel {
     nonisolated private static func filterAndSearch(
         _ base: [Photo], filter f: FilterState, query: String,
         names: [URL: String], cams: [String: String], tags: [String: [String]],
-        metaByPath: [String: PhotoMeta], exif: [String: ExifInfo]
+        metaByPath: [String: PhotoMeta], exif: [String: ExifInfo],
+        catalog: [String: PhotoCatalogEntry] = [:]
     ) -> [Photo] {
         let filterActive = f.isActive
         guard filterActive || !query.isEmpty else { return base }
@@ -1052,11 +1380,12 @@ final class AppModel {
                 if let label = f.label, m.label != label { return false }
                 if f.favoritesOnly, !m.favorite { return false }
                 if f.hideRejected, m.rejected { return false }
+                if let state = f.reviewState, (catalog[path]?.reviewState ?? .unreviewed) != state { return false }
                 if f.gpsOnly, !(exif[path]?.hasGPS ?? false) { return false }
                 if let camera = f.camera, exif[path]?.cameraDisplay != camera { return false }
             }
             if !query.isEmpty {
-                let matches = (names[photo.url]?.contains(query) ?? false)
+                let matches = ((names[photo.url] ?? photo.filename.lowercased()).contains(query))
                     || (tags[path]?.contains { $0.contains(query) } ?? false)
                     || (cams[path]?.contains(query) ?? false)
                 if !matches { return false }
@@ -1085,8 +1414,8 @@ final class AppModel {
             let order = Dictionary(uniqueKeysWithValues: album.photoPaths.enumerated().map { ($1, $0) })
             return { photos in photos.sorted { (order[$0.url.path] ?? 0) < (order[$1.url.path] ?? 0) } }
         }
-        let order = sortOrder
-        return { order.sorted($0) }
+        let order = sortOrder, index = exif
+        return { PhotoTimeline.sorted($0, order: order, exif: index) }
     }
 
     /// Bumped whenever a freshly sorted result lands in the cache — derived
@@ -1128,7 +1457,8 @@ final class AppModel {
         let names = query.isEmpty ? [:] : lowerNames
         let tags = lowercasedTags(query: query)
         let metaByPath = (needsPass || (offloadScope && Self.scopeNeedsMeta(scope))) ? store.items : [:]
-        let exifSnapshot = needsPass ? exif : [:]
+        let exifSnapshot = exif
+        let catalogSnapshot = store.catalog
 
         if !offloadScope, base.count <= asyncSortThreshold {
             // Small scope: camera-name lookups built per-base (O(base), ~ms) —
@@ -1146,7 +1476,7 @@ final class AppModel {
             }
             let gathered = needsPass
                 ? Self.filterAndSearch(base, filter: f, query: query, names: names,
-                                       cams: cams, tags: tags, metaByPath: metaByPath, exif: exifSnapshot)
+                                       cams: cams, tags: tags, metaByPath: metaByPath, exif: exifSnapshot, catalog: catalogSnapshot)
                 : base
             let sorted = sorter(gathered)
             cacheVisible(key, sorted)
@@ -1187,11 +1517,11 @@ final class AppModel {
                     let scopedBase = offloadScope
                         ? AppModel.scopePass(base, scope: scope, metaByPath: metaByPath,
                                              duplicatePaths: dupSnapshot, albumPaths: albumSnapshot,
-                                             byFolder: [:])
+                                             byFolder: [:], catalog: catalogSnapshot, exif: exifSnapshot)
                         : base
                     let gathered = needsPass
                         ? AppModel.filterAndSearch(scopedBase, filter: f, query: query, names: names,
-                                                   cams: cams, tags: tags, metaByPath: metaByPath, exif: exifSnapshot)
+                                                   cams: cams, tags: tags, metaByPath: metaByPath, exif: exifSnapshot, catalog: catalogSnapshot)
                         : scopedBase
                     return (sorter(gathered), built)
                 }.value
@@ -1249,11 +1579,47 @@ final class AppModel {
     @ObservationIgnored private var statsCache = LibraryStats()
     @ObservationIgnored private var statsCacheKey = -1
 
+    @ObservationIgnored private var timelineKey: Int?
+    @ObservationIgnored private var timelineTask: Task<Void, Never>?
+    private var timelineRecent = 0
+    private var timelineMemories = 0
+
     var stats: LibraryStats {
-        if libraryVersion == statsCacheKey { return statsCache }
-        statsCache = Self.computeStats(allPhotos)
-        statsCacheKey = libraryVersion
-        return statsCache
+        if libraryVersion != statsCacheKey {
+            statsCache = Self.computeStats(allPhotos)
+            statsCacheKey = libraryVersion
+        }
+        requestTimelineCounts()
+        var result = statsCache
+        result.recentlyAdded = timelineRecent
+        result.onThisDay = timelineMemories
+        return result
+    }
+
+    private func requestTimelineCounts() {
+        var hasher = Hasher()
+        hasher.combine(libraryVersion); hasher.combine(assetsVersion); hasher.combine(metaRevision)
+        if !isIndexingExif { hasher.combine(indexVersion) }
+        hasher.combine(Calendar.current.ordinality(of: .day, in: .era, for: Date()))
+        let key = hasher.finalize()
+        guard timelineKey != key else { return }
+        timelineKey = key; timelineTask?.cancel()
+        let photos = combinedPhotos, catalog = store.catalog, index = exif
+        timelineTask = Task {
+            let counts = await Task.detached(priority: .utility) {
+                let now = Date(), calendar = Calendar.current
+                let today = calendar.dateComponents([.month, .day], from: now)
+                var recent = 0, memories = 0
+                for photo in photos {
+                    if PhotoTimeline.recentlyImported(photo, catalog: catalog, now: now) { recent += 1 }
+                    if let date = PhotoTimeline.captureDate(photo, exif: index),
+                       calendar.dateComponents([.month, .day], from: date) == today { memories += 1 }
+                }
+                return (recent, memories)
+            }.value
+            guard !Task.isCancelled, timelineKey == key else { return }
+            timelineRecent = counts.0; timelineMemories = counts.1
+        }
     }
 
     /// Pure stats pass — Calendar.dateComponents per photo costs ~100ms at 67k,
@@ -1389,7 +1755,7 @@ final class AppModel {
         // per-photo ICU cost vs the previous dateComponents + date(from:) pair.
         // The Int key sorts chronologically, matching the old Date sort.
         let grouped = Dictionary(grouping: photos) { photo -> Int in
-            let c = cal.dateComponents([.year, .month], from: photo.creationDate ?? .distantPast)
+            let c = cal.dateComponents([.year, .month], from: PhotoTimeline.captureDate(photo, exif: exif) ?? .distantPast)
             return (c.year ?? 0) * 100 + (c.month ?? 0)
         }
         let groups = grouped.keys.sorted(by: >).map { ym -> (title: String, photos: [Photo]) in
@@ -1507,7 +1873,8 @@ final class AppModel {
         isLoadingAssetMap = false
     }
 
-    var totalCount: Int { allPhotos.count }
+    var totalCount: Int { combinedPhotos.count }
+    var filePhotoCount: Int { allPhotos.count }
     var visibleCount: Int { visiblePhotos.count }
 
     // MARK: - Selection
@@ -1893,6 +2260,7 @@ final class AppModel {
         }
         guard !fresh.isEmpty else { return [] }
 
+        store.registerImport(paths: fresh.map { $0.url.path })
         allPhotos.append(contentsOf: fresh)   // bumps libraryVersion
         statsCache = s
         statsCacheKey = libraryVersion
@@ -2102,7 +2470,8 @@ final class AppModel {
             for path in diff.removedPaths { prunedExif.removeValue(forKey: path) }
             exif = prunedExif
             duplicatePaths.subtract(diff.removedPaths)
-            allPhotos = diff.offline + diff.scanned
+            store.registerImport(paths: diff.added.map { $0.url.path })
+        allPhotos = diff.offline + diff.scanned
             installStats(diff.stats)
             installDerivedIndexes(diff.indexes)
             recomputeMetaCounts()
@@ -2257,6 +2626,7 @@ final class AppModel {
         // reads as "it is re-doing all 64k, every time", and is the reason the
         // cache looked broken when it was in fact being reused in full. The
         // already-cached count is still available, as context, in the popover.
+        let runID = JobFailureLog.shared.begin(.metadata, total: urls.count)
         exifIndexCached = allPhotos.count - urls.count
         exifIndexTotal = urls.count
         exifIndexDone = 0
@@ -2294,6 +2664,8 @@ final class AppModel {
                     var out = ExifIndexer.Result()
                     let now = Date()
                     MetadataHelperClient.index(chunk) { path, info, failure in
+                        JobFailureLog.shared.outcome(.metadata, run: runID, succeeded: failure == nil)
+                        if failure == nil { JobFailureLog.shared.clear(kind: .metadata, paths: [path]) }
                         out.info[path] = info
                         if let failure {
                             out.failures.append(JobFailure(kind: .metadata, path: path,
@@ -2345,6 +2717,7 @@ final class AppModel {
             refreshJobFailures()
             // Briefly confirm the index is ready, then clear the status indicator.
             exifReadyCount = exif.count
+            loadJobFailures()
             exifIndexJustFinished = true
             // Cancel any prior clear task so overlapping passes don't clear the
             // confirmation out of order (an earlier timer firing during a later
@@ -2468,11 +2841,13 @@ final class AppModel {
         let photos = visiblePhotos
         guard let index = photos.firstIndex(of: photo) else { return }
         viewerPhotos = photos; viewerIndex = index; selectOnly(photo)
+        refreshReviewProgress()
     }
 
     func closeViewer() {
         if let index = viewerIndex, viewerPhotos.indices.contains(index) { selectOnly(viewerPhotos[index]) }
         viewerIndex = nil; compareSecondary = nil
+        isReviewing = false; reviewProgressTask?.cancel()
     }
 
     func openCompare(_ photos: [Photo]) {
@@ -2490,6 +2865,7 @@ final class AppModel {
         let next = index + delta
         guard viewerPhotos.indices.contains(next) else { return }
         viewerIndex = next
+        if isReviewing { saveReviewPosition(viewerPhotos[next]) }
     }
 
     var canStepBack: Bool { (viewerIndex ?? 0) > 0 }
@@ -2519,7 +2895,7 @@ final class AppModel {
         let url = photos[0].url
         let change = pasteboard.changeCount
         Task.detached(priority: .userInitiated) {
-            guard let image = NSImage(contentsOf: url) else { return }
+            guard let image = try? await FullImageLoader.shared.load(for: url, actualPixels: true).image else { return }
             await MainActor.run {
                 guard NSPasteboard.general.changeCount == change else { return }
                 NSPasteboard.general.writeObjects([image])
@@ -2791,18 +3167,14 @@ final class AppModel {
     /// Rename a folder on disk and update all in-memory paths, metadata, and caches.
     private func renameFolder(_ url: URL, to newName: String) {
         let clean = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty, clean != url.lastPathComponent,
-              !clean.contains("/") else { return }
+        guard !clean.isEmpty, clean != url.lastPathComponent, clean != ".", clean != "..",
+              !clean.contains("/"), !isFileOperationBusy, !isStorageBusy, storageIssue == nil else { return }
         let dest = url.deletingLastPathComponent().appendingPathComponent(clean)
-        guard !FileManager.default.fileExists(atPath: dest.path) else { return }
-        do {
-            try FileManager.default.moveItem(at: url, to: dest)
-        } catch {
-            NSLog("Lumen: folder rename failed: \(error.localizedDescription)")
-            showToast("Couldn’t rename folder: \(error.localizedDescription)")
-            return
-        }
+        let plan = FileRenameService.Plan(folder: true, moves: [.init(from: url, to: dest)])
+        executeRename(plan)
+    }
 
+    private func applyRenamedFolder(from url: URL, to dest: URL) {
         let oldPrefix = url.path + "/"
         let newPrefix = dest.path + "/"
         func remap(_ path: String) -> String {
@@ -2819,7 +3191,6 @@ final class AppModel {
         exif = Dictionary(uniqueKeysWithValues: exif.map { (remap($0.key), $0.value) })
         duplicatePaths = Set(duplicatePaths.map(remap))
         // User metadata + albums
-        store.renamePrefix(from: oldPrefix, to: newPrefix)
         albums = store.albums
 
         // Roots / selection
@@ -2838,7 +3209,11 @@ final class AppModel {
         refreshDerivedCachesOffMain()
         persistLibraryCache()
         persistExifCache()
-        watcher?.watch(rootFolders.filter { FileManager.default.fileExists(atPath: $0.path) })
+        let roots = rootFolders
+        Task {
+            let available = await Task.detached(priority: .utility) { roots.filter { FileManager.default.fileExists(atPath: $0.path) } }.value
+            watcher?.watch(available)
+        }
     }
 
     // MARK: - Batch rename
@@ -2864,34 +3239,57 @@ final class AppModel {
             jobs.append((from: photo.url, to: newURL))
         }
         guard !jobs.isEmpty else { return }
-        Task.detached(priority: .userInitiated) {
-            var pairs: [(from: String, to: String)] = []
-            var failed = 0
-            for job in jobs {
-                guard !FileManager.default.fileExists(atPath: job.to.path) else { failed += 1; continue }
-                do {
-                    try FileManager.default.moveItem(at: job.from, to: job.to)
-                    pairs.append((from: job.from.path, to: job.to.path))
-                } catch {
-                    failed += 1
-                    NSLog("Lumen rename failed: \(error.localizedDescription)")
+        let plan = FileRenameService.Plan(moves: jobs.map { .init(from: $0.from, to: $0.to) })
+        executeRename(plan)
+    }
+
+    private func executeRename(_ plan: FileRenameService.Plan) {
+        guard !isFileOperationBusy, !isStorageBusy, storageIssue == nil else { return }
+        isFileOperationBusy = true
+        Task {
+            defer { isFileOperationBusy = false }
+            do {
+                let result = try await Task.detached(priority: .userInitiated) { try FileRenameService.run(plan) }.value
+                if applyRenameMetadata(result.plan, pairs: result.pairs) {
+                    try await Task.detached(priority: .utility) { try FileRenameService.remove(result.plan) }.value
+                } else {
+                    pendingRenameCount += 1
+                    recoveryError = "Files were renamed, but metadata is pending. Restore storage access, then retry pending renames."
                 }
-            }
-            let pairsResult = pairs
-            let failedResult = failed
-            await MainActor.run { self.finishRename(pairs: pairsResult, failed: failedResult) }
+                if result.failed > 0 { showToast("\(result.failed) names could not be changed. Originals were kept.", duration: 8) }
+            } catch { showToast("Rename failed: \(error.localizedDescription)", duration: 8) }
         }
     }
 
-    private func finishRename(pairs: [(from: String, to: String)], failed: Int) {
-        if failed > 0 {
-            showToast(String(localized: "Couldn’t rename \(failed) items (name in use or permission issue).", bundle: .lumen))
+    private func applyRenameMetadata(_ plan: FileRenameService.Plan, pairs: [(from: String, to: String)]) -> Bool {
+        guard !pairs.isEmpty else { return true }
+        if plan.folder, let first = plan.moves.first {
+            guard store.renamePrefix(from: first.from.path + "/", to: first.to.path + "/") else { return false }
+            applyRenamedFolder(from: first.from, to: first.to)
+        } else {
+            guard store.rename(pairs: pairs) else { return false }
+            albums = store.albums; bumpMeta(); rescanRoots()
         }
-        guard !pairs.isEmpty else { return }
-        store.rename(pairs: pairs)
-        rescanRoots()
-        albums = store.albums
-        bumpMeta()
+        return true
+    }
+
+    func recoverPendingRenames() {
+        guard !isFileOperationBusy, !isStorageBusy, storageIssue == nil else { return }
+        isFileOperationBusy = true
+        Task {
+            defer { isFileOperationBusy = false }
+            do {
+                let pending = try await Task.detached(priority: .utility) { try FileRenameService.pending() }.value
+                pendingRenameCount = pending.count
+                for plan in pending {
+                    let pairs = try await Task.detached(priority: .utility) { try FileRenameService.completed(plan) }.value
+                    guard applyRenameMetadata(plan, pairs: pairs) else { break }
+                    try await Task.detached(priority: .utility) { try FileRenameService.remove(plan) }.value
+                    pendingRenameCount -= 1
+                }
+                if pendingRenameCount == 0 { recoveryError = nil }
+            } catch { recoveryError = "Pending rename needs its original volume: \(error.localizedDescription)" }
+        }
     }
 
     // MARK: - Deletion (move to Trash)
@@ -2920,132 +3318,62 @@ final class AppModel {
     /// (NAS/SMB shares) — those files are staged into a hidden
     /// `.LumenTrash` folder at the library root instead, kept 30 days.
     /// Checked once per distinct volume, not per photo.
-    var deletionUsesLumenTrash: Bool {
-        var seenVolumes = Set<String>()
-        for photo in photosPendingDeletion {
-            let comps = photo.url.pathComponents
-            let volume = comps.count > 2 && comps[1] == "Volumes" ? comps[2] : "/"
-            guard seenVolumes.insert(volume).inserted else { continue }
-            if (try? FileManager.default.url(for: .trashDirectory, in: .userDomainMask,
-                                             appropriateFor: photo.url, create: false)) == nil {
-                return true
-            }
-        }
-        return false
-    }
+    var deletionUsesLumenTrash: Bool { !photosPendingDeletion.isEmpty }
 
     var deletionMessage: String {
         let count = photosPendingDeletion.count
         let subject = count == 1
             ? "“\(photosPendingDeletion.first?.filename ?? "")”"
             : "\(count) photos"
-        if deletionUsesLumenTrash {
-            return "\(subject) will move to a hidden “.LumenTrash” folder on the same volume "
-                + "(this volume has no Trash). Kept for \(LumenTrash.retentionDays) days, "
-                + "then removed automatically. You can undo right after deleting."
-        }
-        return "\(subject) will be moved to the Trash. You can undo right after deleting."
+        return "\(subject) will move to Lumen’s recovery folder on the same volume. Restore them from Recently Deleted, even after restarting Lumen. Files are kept until you restore or remove them yourself."
     }
 
     /// Everything needed to reverse one delete action: where each file went,
     /// plus the library entries, metadata, EXIF, and album memberships that
     /// were detached from it.
-    struct DeletionUndoBatch {
-        var moves: [(staged: URL, original: URL)] = []
-        var photos: [Photo] = []
-        var metas: [String: PhotoMeta] = [:]
-        var exifInfos: [String: ExifInfo] = [:]
-        var albumMemberships: [UUID: [String]] = [:]
-    }
+    typealias DeletionUndoBatch = DeletionBatch
 
     func confirmDeletion() {
+        guard !isFileOperationBusy, !isStorageBusy, storageIssue == nil else {
+            showToast("Resolve the storage issue or wait for the current file operation before deleting.")
+            return
+        }
         let photos = photosPendingDeletion
         photosPendingDeletion = []
         guard !photos.isEmpty else { return }
-
-        // Remember where the selection should land via an id-keyed index map —
-        // firstIndex(of:) compares whole Photo structs, so a 10k-photo delete
-        // from a 67k scope was O(deleted × visible) on the main thread.
         let ordered = visiblePhotos
         let indexByID = Dictionary(uniqueKeysWithValues: ordered.enumerated().map { ($1.id, $0) })
         let firstIndex = photos.compactMap { indexByID[$0.id] }.min()
-
-        // The file moves are one (NAS: often two) network round-trips per
-        // photo — run the whole loop detached; the library mutation happens
-        // back on the main actor in finishDeletion.
-        let roots = rootFolders
-        let stamp = LumenTrash.stamp()
-        Task.detached(priority: .userInitiated) {
-            var moves: [(staged: URL, original: URL)] = []
-            var trashed = Set<URL>()
-            var failed = 0
-            for photo in photos {
-                do {
-                    var staged: NSURL?
-                    try FileManager.default.trashItem(at: photo.url, resultingItemURL: &staged)
-                    trashed.insert(photo.url)
-                    if let staged = staged as URL? {
-                        moves.append((staged: staged, original: photo.url))
-                    }
-                } catch {
-                    // No Trash on this volume (NAS/SMB). Stage into
-                    // `<root>/.LumenTrash/<stamp>/` on the same volume instead
-                    // of deleting in place — a rename is instant even over
-                    // SMB, the delete becomes undoable, and startup purges
-                    // batches after 30 days.
-                    if let root = LumenTrash.root(for: photo.url, roots: roots) {
-                        do {
-                            let staged = try LumenTrash.stage(photo.url, under: root, stamp: stamp)
-                            trashed.insert(photo.url)
-                            moves.append((staged: staged, original: photo.url))
-                        } catch {
-                            failed += 1
-                            NSLog("Lumen: failed to stage \(photo.url.path): \(error.localizedDescription)")
-                        }
-                    } else {
-                        // Outside every open root (shouldn't happen) — last
-                        // resort: delete in place, like Finder does there. No undo.
-                        do {
-                            try FileManager.default.removeItem(at: photo.url)
-                            trashed.insert(photo.url)
-                        } catch {
-                            failed += 1
-                            NSLog("Lumen: failed to delete \(photo.url.path): \(error.localizedDescription)")
-                        }
-                    }
-                }
-            }
-            let movedResult = moves
-            let trashedResult = trashed
-            let failedResult = failed
-            await MainActor.run {
-                self.finishDeletion(photos: photos, moves: movedResult, trashed: trashedResult,
-                                    failed: failedResult, firstIndex: firstIndex)
-            }
+        let paths = photos.map { $0.url.path }
+        var batch = DeletionBatch()
+        batch.photos = photos
+        batch.metas = Dictionary(uniqueKeysWithValues: paths.map { ($0, store.meta(for: $0)) })
+        let pathSet = Set(paths)
+        batch.exifInfos = exif.filter { pathSet.contains($0.key) }
+        batch.catalog = store.catalog.filter { pathSet.contains($0.key) }
+        batch.albumMemberships = store.albumMemberships(forPaths: paths)
+        batch.albumNames = Dictionary(uniqueKeysWithValues: albums.map { ($0.id, $0.name) })
+        let snapshot = batch, roots = rootFolders
+        isFileOperationBusy = true
+        Task {
+            defer { isFileOperationBusy = false; loadRecoveryBatches() }
+            do {
+                let result = try await Task.detached(priority: .userInitiated) {
+                    try SafeDeletionService.move(snapshot, roots: roots)
+                }.value
+                finishDeletion(batch: result.batch,
+                    trashed: Set(result.succeeded.map { URL(filePath: $0, directoryHint: .notDirectory) }),
+                    failed: result.failures.count, firstIndex: firstIndex)
+            } catch { showToast("No photos were deleted: \(error.localizedDescription)", duration: 10) }
         }
     }
 
     /// Applies a completed deletion to the library: detach entries, snapshot
     /// the undo batch, fix viewer/selection, and offer Undo.
-    private func finishDeletion(photos: [Photo], moves: [(staged: URL, original: URL)],
-                                trashed: Set<URL>, failed: Int, firstIndex: Int?) {
-        var batch = DeletionUndoBatch()
-        batch.moves = moves
-        if failed > 0 {
-            showToast(String(localized: "Couldn’t delete \(failed) items (check permissions/connection).", bundle: .lumen))
-        }
+    private func finishDeletion(batch: DeletionBatch, trashed: Set<URL>, failed: Int, firstIndex: Int?) {
+        if failed > 0 { showToast("\(failed) photos could not be moved. Their originals were kept.", duration: 8) }
         guard !trashed.isEmpty else { return }
-
-        // Snapshot everything the undo needs BEFORE detaching it from the library.
         let trashedPaths = trashed.map { $0.path }
-        batch.photos = photos.filter { trashed.contains($0.url) }
-        for path in trashedPaths {
-            let meta = store.meta(for: path)
-            if !meta.isEmpty { batch.metas[path] = meta }
-            if let info = exif[path] { batch.exifInfos[path] = info }
-        }
-        batch.albumMemberships = store.albumMemberships(forPaths: trashedPaths)
-
         store.forget(paths: trashedPaths)
         albums = store.albums
         allPhotos.removeAll { trashed.contains($0.url) }
@@ -3108,27 +3436,25 @@ final class AppModel {
     /// original paths, then re-attach library entries, metadata, EXIF, and
     /// album memberships. The per-photo moves (2-3 SMB round-trips each) run
     /// detached; the library mutation happens back on the main actor.
+    func loadRecoveryBatches() {
+        Task {
+            do {
+                let batches = try await Task.detached(priority: .utility) { try SafeDeletionService.pending() }.value
+                recoveryBatches = batches; recoveryError = nil
+            } catch { recoveryError = error.localizedDescription }
+        }
+    }
+
     func undoDeletion(_ batch: DeletionUndoBatch) {
-        Task.detached(priority: .userInitiated) {
-            let fm = FileManager.default
-            var restoredPaths = Set<String>()
-            var failed = 0
-            for move in batch.moves {
-                guard fm.fileExists(atPath: move.staged.path),
-                      !fm.fileExists(atPath: move.original.path) else { failed += 1; continue }
-                do {
-                    try fm.moveItem(at: move.staged, to: move.original)
-                    restoredPaths.insert(move.original.path)
-                } catch {
-                    failed += 1
-                    NSLog("Lumen: failed to restore \(move.original.path): \(error.localizedDescription)")
-                }
-            }
-            let restoredResult = restoredPaths
-            let failedResult = failed
-            await MainActor.run {
-                self.finishUndoDeletion(batch: batch, restoredPaths: restoredResult, failed: failedResult)
-            }
+        guard !isFileOperationBusy, !isStorageBusy, storageIssue == nil else {
+            showToast("Resolve storage issues or wait for the current file operation before restoring.")
+            return
+        }
+        isFileOperationBusy = true
+        Task {
+            defer { isFileOperationBusy = false; loadRecoveryBatches() }
+            let result = await Task.detached(priority: .userInitiated) { SafeDeletionService.restore(batch) }.value
+            finishUndoDeletion(batch: batch, restoredPaths: result.succeeded, failed: result.failures.count)
         }
     }
 
@@ -3144,11 +3470,16 @@ final class AppModel {
         allPhotos.append(contentsOf: batch.photos.filter {
             restoredPaths.contains($0.url.path) && !existing.contains($0.url.path)
         })
-        for (path, meta) in batch.metas where restoredPaths.contains(path) {
-            store.update(path) { $0 = meta }
-        }
-        for (id, paths) in batch.albumMemberships {
-            store.addToAlbum(id, paths: paths.filter { restoredPaths.contains($0) })
+        let metadataRestored = store.restoreDeleted(batch, paths: restoredPaths)
+        if metadataRestored {
+            Task {
+                do {
+                    try await Task.detached(priority: .utility) {
+                        try SafeDeletionService.completeRecovery(batch, restored: restoredPaths)
+                    }.value
+                    loadRecoveryBatches()
+                } catch { recoveryError = error.localizedDescription }
+            }
         }
         albums = store.albums
         var mergedExif = exif
@@ -3160,6 +3491,10 @@ final class AppModel {
         refreshDerivedCachesOffMain()
         bumpMeta()
         persistLibraryCache()
+        if !metadataRestored {
+            showToast("Photo files restored; tags and albums are pending. Fix storage and retry Recently Deleted.", duration: 10)
+            return
+        }
         showToast(failed > 0
             ? String(localized: "\(restoredPaths.count) photos restored · \(failed) failed", bundle: .lumen)
             : String(localized: "\(restoredPaths.count) photos restored", bundle: .lumen))
@@ -3260,6 +3595,11 @@ final class AppModel {
     /// Main-actor landing for the off-main load pipeline: publish the library
     /// with its precomputed stats/indexes so the sidebar's first body, first
     /// folder click, and first search never recompute them on the main thread.
+    /// Install a source snapshot without I/O. Keeping this seam separate from
+    /// cache loading lets observation and cache invalidation run on real models
+    /// in isolated tests.
+    func installPhotoSnapshot(_ photos: [Photo]) { allPhotos = photos }
+
     private func installLoadedLibrary(_ loaded: LaunchLoad?, launchVersion: Int) {
         if let loaded {
             if libraryVersion != launchVersion {
@@ -3271,7 +3611,7 @@ final class AppModel {
                 allPhotos = loaded.photos + extras
                 recomputeMetaCounts()
             } else {
-                allPhotos = loaded.photos
+                installPhotoSnapshot(loaded.photos)
                 installStats(LibraryStats(recentlyAdded: loaded.dates.recentlyAdded,
                                           onThisDay: loaded.dates.onThisDay,
                                           folderCounts: Self.folderCounts(from: loaded.indexes.byFolder)))
@@ -3312,16 +3652,18 @@ final class AppModel {
 
         ensureExifIndex()   // catch any photos reconcile newly added
 
-        // Purge .LumenTrash batches older than 30 days — one directory
-        // listing per root when nothing is staged, so it's effectively free.
-        let roots = available
-        Task.detached(priority: .background) {
-            LumenTrash.cleanup(roots: roots)
-        }
+        loadRecoveryBatches()
+
     }
 
+    @ObservationIgnored private var isRestoringSettings = false
+
     private func loadSettings() {
+        isRestoringSettings = true
+        defer { isRestoringSettings = false }
         let defaults = UserDefaults.standard
+        let savedThumbnailSize = defaults.object(forKey: "lumen.thumbnailSize") as? Double
+        let savedGroupByMonth = defaults.bool(forKey: "lumen.groupByMonth")
         if let raw = defaults.string(forKey: "lumen.viewMode"), let mode = ViewMode(rawValue: raw) { viewMode = mode }
         if defaults.object(forKey: "lumen.confirmDelete") != nil {
             confirmBeforeDelete = defaults.bool(forKey: "lumen.confirmDelete")
@@ -3332,6 +3674,8 @@ final class AppModel {
         if defaults.object(forKey: "lumen.folderTreeView") != nil {
             folderTreeView = defaults.bool(forKey: "lumen.folderTreeView")
         }
+        if let savedThumbnailSize { thumbnailSize = min(320, max(90, savedThumbnailSize)) }
+        groupByMonth = savedGroupByMonth
         // Must load before reopenRecentFolders — the launch pipeline snapshots
         // sortOrder to decide whether the persisted pre-sorted cache applies.
         if let raw = defaults.string(forKey: "lumen.sortOrder"), let order = SortOrder(rawValue: raw) {
@@ -3340,7 +3684,10 @@ final class AppModel {
     }
 
     private func persistSettings() {
+        guard !isRestoringSettings else { return }
         let defaults = UserDefaults.standard
+        defaults.set(thumbnailSize, forKey: "lumen.thumbnailSize")
+        defaults.set(groupByMonth, forKey: "lumen.groupByMonth")
         defaults.set(viewMode.rawValue, forKey: "lumen.viewMode")
         defaults.set(confirmBeforeDelete, forKey: "lumen.confirmDelete")
         defaults.set(slideshowInterval, forKey: "lumen.slideshowInterval")

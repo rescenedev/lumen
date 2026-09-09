@@ -214,30 +214,20 @@
 </nav>
 
 <header class="hero" id="top">
-  <a class="pill" href="releases.html"><span class="vtag">v0.5.1</span>Now notarized by Apple — launches right away →</a>
+  <a class="pill" href="releases.html"><span class="vtag">v0.6.0</span>Native design · photo recovery · reliability →</a>
   <h1 class="grad-text">Tens of thousands<br>of photos. One fast app.</h1>
-  <p class="sub">Local · NAS · Apple Photos in one fast, native app.<br>Proven daily on a 67,000-photo library.</p>
+  <p class="sub">Local · NAS · Apple Photos in one fast, native app.<br>Browse comfortably. Pick up where you left off.</p>
   <div class="cta">
     <a class="btn btn-primary" href="#download">Download</a>
   </div>
-  <p class="micro">macOS 14+ · Apple Silicon &amp; Intel · Native · Open Source (MIT)</p>
+  <p class="micro">macOS 14+ · Apple Silicon · Native · Open Source (MIT)</p>
 
   <div class="shot reveal">
     <img class="screen" src="../screenshots/grid.png" alt="Lumen grid — large photo library">
   </div>
 </header>
 
-<section id="why">
-  <div class="wrap">
-    <p class="eyebrow reveal">Why Lumen</p>
-    <h2 class="stitle reveal">Photos.app can't see your NAS.<br>Most viewers choke at 60,000 photos.</h2>
-    <div class="why">
-      <div class="card reveal"><div class="badge">⚡</div><h3>Built for large libraries</h3><p>Tested daily against a 67,000-photo NAS library. Folders open in <b>1 ms</b> on average, and launch shows your photos immediately — no loading screen.</p></div>
-      <div class="card reveal"><div class="badge">🗂️</div><h3>All sources, one place</h3><p>Local folders, <b>NAS</b>, and <b>Apple Photos (iCloud)</b> side-by-side in a single window. The gap Photos.app and generic viewers leave — filled.</p></div>
-      <div class="card reveal"><div class="badge">🛡️</div><h3>Non-destructive by default</h3><p>Crop · resize · rotate · merge · watermark — <b>all saved as new files</b>, originals untouched (overwrite is opt-in). Favorites, tags, and ratings are stored separately from the source files.</p></div>
-    </div>
-  </div>
-</section>
+<section id="why"><div class="wrap"><p class="eyebrow reveal">New in 0.6.0</p><h2 class="stitle reveal">Feel at home.<br>Keep your work recoverable.</h2><div class="why"><div class="card reveal"><h3>Familiar macOS controls</h3><p>A native toolbar, persistent inspector, and quieter selection. Keep window controls accessible and switch between Fit and Actual Pixels.</p></div><div class="card reveal"><h3>Recovery that survives a restart</h3><p>Restore files and their organization from Recently Deleted. Metadata backups and save retries help protect your work.</p></div><div class="card reveal"><h3>Continue your review</h3><p>Review status, Hold, and session resume. Organize local folders, NAS volumes, and Apple Photos in one window.</p></div></div></div></section>
 
 <section id="features">
   <div class="wrap">
@@ -275,11 +265,11 @@
     </div>
 
     <div class="why" style="margin-top:66px">
-      <div class="card reveal"><div class="badge">✂️</div><h3>Lightweight non-destructive editing</h3><p>Crop (free or locked ratio) · rotate / flip · <b>straighten</b> · resize / square canvas (letterbox fill). Large edit canvas with <b>zoom and precision crop</b>, output-size preview. Always a new file.</p></div>
+      <div class="card reveal"><div class="badge">✂️</div><h3>Lightweight non-destructive editing</h3><p>Crop (free or locked ratio) · rotate / flip · <b>straighten</b> · resize / square canvas (letterbox fill). Large edit canvas with <b>zoom and precision crop</b>, output-size preview. Saves a new file by default; overwrite is opt-in.</p></div>
       <div class="card reveal"><div class="badge">🧩</div><h3>Merge &amp; watermark</h3><p>Combine multiple photos <b>horizontally, vertically, or in a grid</b> (drag to reorder, set rows). Text or logo <b>watermarks</b> (position · color · opacity) — in the editor, merge tool, and <b>batch export</b>.</p></div>
       <div class="card reveal"><div class="badge">🚀</div><h3>Batch processing</h3><p>Resize, apply canvas rules, and stamp watermarks across many photos at once and export to a folder. Originals stay untouched.</p></div>
       <div class="card reveal"><div class="badge">🏷️</div><h3>Non-destructive organization</h3><p>Albums · tags · star ratings · color labels · reject flag · smart collections (favorites, recent, today, duplicates). Originals never modified.</p></div>
-      <div class="card reveal"><div class="badge">🗑️</div><h3>Safe delete + undo</h3><p>Even on a <b>NAS volume with no Trash</b>, deletes move to a hidden <code>.LumenTrash</code> kept for <b>30 days</b> instead of vanishing. Every delete gets a <b>10-second Undo</b> that restores the files, ratings, and album memberships.</p></div>
+      <div class="card reveal"><h3>Recover deleted files</h3><p>Files move to <code>.LumenTrash</code> on the same volume and appear in Recently Deleted. No automatic expiry; reconnect the source volume to recover after a restart.</p></div>
       <div class="card reveal"><div class="badge">🔍</div><h3>Search &amp; filter</h3><p>Search by filename, tag, or camera model. Filter by star rating, label, location, camera (e.g. SONY), and hide-rejected toggle.</p></div>
       <div class="card reveal"><div class="badge">📤</div><h3>Share &amp; export</h3><p>System share sheet, export original / resized / zip, bulk rename, set as desktop wallpaper.</p></div>
     </div>
@@ -290,13 +280,7 @@
   <div class="wrap">
     <p class="eyebrow reveal">Performance</p>
     <h2 class="stitle reveal">Designed for large libraries</h2>
-    <p class="ssub reveal">Every folder opens instantly, and your photos are on screen the moment the app is. The table below is all measured, not promised.</p>
-    <div class="stats">
-      <div class="stat reveal"><div class="num">67K</div><div class="lbl">photos in daily real-world use</div></div>
-      <div class="stat reveal"><div class="num">1ms</div><div class="lbl">average folder open (644 folders)</div></div>
-      <div class="stat reveal"><div class="num">0</div><div class="lbl">loading screens — launch straight into the grid</div></div>
-      <div class="stat reveal"><div class="num">2-tier</div><div class="lbl">memory + disk cache (survives relaunch)</div></div>
-    </div>
+    <p class="ssub reveal">Cached lists and background work support large libraries. The historical v0.5.3 measurements below are not guarantees for this release or every storage device.</p>
     <div class="bench reveal">
       <p class="bench-env">Measured on the real library — <b>66,849 photos</b> · <b>632 folders</b> · external USB storage · Apple Silicon · v0.5.3.
       Not synthetic benchmarks: numbers come from an in-app instrumentation probe.</p>
@@ -307,7 +291,6 @@
         <tr><td>Select all (⌘A, 66,849 photos)</td><td><b>~20 ms</b></td></tr>
         <tr><td>Search — filter+sort 66.8k photos</td><td>main-thread blocking: <b>0</b> (processed in background)</td></tr>
         <tr><td>Thumbnail size / window resize</td><td>No stalls (GPU scaling)</td></tr>
-        <tr><td>App size</td><td><b>10 MB</b> installed · 3.5 MB download</td></tr>
         <tr><td>Memory (66.8k library, idle)</td><td><b>~394 MB</b> · returns within seconds after scroll bursts (bounded by cache caps)</td></tr>
         <tr><td>CPU</td><td>Idle <b>0.0%</b></td></tr>
       </table>
@@ -320,39 +303,14 @@
   </div>
 </section>
 
-<section id="stability">
-  <div class="wrap">
-    <p class="eyebrow reveal">Reliability</p>
-    <h2 class="stitle reveal">Built so you never lose a photo</h2>
-    <p class="ssub reveal">A tool you run on a huge library every day owes you one promise first: your photos and your organizing work are safe.</p>
-    <div class="why">
-      <div class="card reveal"><div class="badge">🛡️</div><h3>Mistakes are reversible</h3><p>Every delete gets a <b>10-second Undo</b>. On a NAS or any volume with no Trash, files move to <code>.LumenTrash</code> for <b>30 days</b> instead of vanishing. No feature ever modifies your original files.</p></div>
-      <div class="card reveal"><div class="badge">🧱</div><h3>It doesn't fall over</h3><p><b>Zero</b> memory leaks · cache limits prevent OOM. Zero-byte and corrupt files, <b>symlink loops</b>, unicode and very long filenames are all handled safely.</p></div>
-      <div class="card reveal"><div class="badge">✅</div><h3>Tested, not promised</h3><p><b>312 automated tests</b> gate every change, and it runs daily on a real 67k-photo NAS library. If a metadata write fails, it tells you instead of silently dropping it.</p></div>
-    </div>
-  </div>
-</section>
-
-<section class="band" id="privacy" style="padding:72px 0">
-  <div class="wrap">
-    <p class="eyebrow reveal">Privacy</p>
-    <h2 class="stitle reveal">Your photos never leave your machine</h2>
-    <p class="ssub reveal">Lumen makes exactly two kinds of network connections — a once-a-day
-    update check against GitHub, and the NAS/iCloud content you open yourself. That's it.</p>
-    <div class="why why-4">
-      <div class="card reveal"><div class="badge">🚫</div><h3>No tracking</h3><p><b>Zero</b> analytics, telemetry, accounts, or ads. <b>Zero</b> photos uploaded. There is no server.</p></div>
-      <div class="card reveal"><div class="badge">💾</div><h3>Your data stays on your Mac</h3><p>Ratings, tags, and albums live in a single local SQLite file. Your original photo files are never modified.</p></div>
-      <div class="card reveal"><div class="badge">🛟</div><h3>Crash reports stay local too</h3><p>If it ever crashes, only the version and stack trace are saved <b>to your Mac</b>; whether to send it as a GitHub issue is <b>your choice</b> on the next launch. Nothing is sent automatically — no file paths or photo data are included.</p></div>
-      <div class="card reveal"><div class="badge">🔍</div><h3>Verifiable, not promised</h3><p>It's open source (MIT) — every claim above is <a href="https://github.com/rescenedev/lumen" style="color:#aab6ff">checkable in the code</a>.</p></div>
-    </div>
-  </div>
-</section>
+<section id="stability"><div class="wrap"><p class="eyebrow reveal">Reliability</p><h2 class="stitle reveal">Visible failures. Practical recovery.</h2><div class="why"><div class="card reveal"><h3>Explicit recovery paths</h3><p>A journal is saved before deletion. Restore never overwrites a conflicting destination. Automatic metadata backups retain 14 copies.</p></div><div class="card reveal"><h3>Isolated image failures</h3><p>A separate image decoder supports deadlines and cancellation. Retry failed images and inspect interrupted jobs in the activity history.</p></div><div class="card reveal"><h3>459 automated tests</h3><p>Regression coverage includes recovery, metadata conflicts, permissions, and job state. Live NAS disconnects and macOS 14 hardware still need separate coverage.</p></div></div></div></section>
+<section class="band" id="privacy"><div class="wrap"><p class="eyebrow reveal">Privacy</p><h2 class="stitle reveal">Photo organization, centered on your Mac</h2><div class="why why-4"><div class="card reveal"><h3>No tracking</h3><p>No analytics, telemetry, or ads. Lumen does not automatically upload photos to a Lumen server.</p></div><div class="card reveal"><h3>Local metadata</h3><p>Ratings, tags, and albums live in a SQLite database on your Mac. You control export and restore.</p></div><div class="card reveal"><h3>Connections with a purpose</h3><p>GitHub update checks, Apple map services, and NAS or iCloud content you open can use the network. Sharing is initiated by you.</p></div><div class="card reveal"><h3>Diagnostics are your choice</h3><p>Crash records stay local and are not sent automatically. Review a report before choosing to share it.</p></div></div></div></section>
 
 <section id="download">
   <div class="wrap" style="text-align:center">
     <p class="eyebrow reveal">Download</p>
     <h2 class="stitle reveal">Get started in seconds</h2>
-    <p class="ssub reveal">Install via Homebrew · macOS 14 (Sonoma) or later · Free</p>
+    <p class="ssub reveal">Install via Homebrew · macOS 14 (Sonoma) or later · Apple Silicon · Free</p>
     <div class="install reveal">
       <button class="copy" onclick="copyInstall(event)">Copy</button>
       <code>brew tap rescenedev/tap

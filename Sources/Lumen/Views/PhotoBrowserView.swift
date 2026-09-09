@@ -4,8 +4,7 @@ import SwiftUI
 /// bottom status bar (item / selection count + thumbnail-size slider).
 struct PhotoBrowserView: View {
     @Environment(AppModel.self) private var model
-    @State private var searchInput = ""
-    @State private var searchDebounce: DispatchWorkItem?
+    @AppStorage("lumen.showFilenames") private var showFilenames = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -13,8 +12,7 @@ struct PhotoBrowserView: View {
                 updateBanner(update)
                 Divider()
             }
-            searchBar
-            Divider()
+            if model.filter.isActive { activeFilters }
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .top) {
@@ -55,18 +53,18 @@ struct PhotoBrowserView: View {
     private func updateBanner(_ update: UpdateInfo) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "arrow.down.circle.fill").foregroundStyle(.tint)
-            Text("Lumen \(update.version) 사용 가능").font(.callout.weight(.medium))
+            Text("Lumen \(update.version) is available").font(.callout.weight(.medium))
             Spacer()
             if update.isBrewInstall {
-                Button("Homebrew로 업데이트") {
+                Button("Copy Upgrade Command") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(UpdateInfo.brewUpgradeCommand, forType: .string)
                     model.showToast(String(localized: "Upgrade command copied: \(UpdateInfo.brewUpgradeCommand)", bundle: .lumen))
                 }
             } else {
-                Button("다운로드") { NSWorkspace.shared.open(update.releaseURL) }
+                Button("Download") { NSWorkspace.shared.open(update.releaseURL) }
             }
-            Button("릴리즈 노트") { NSWorkspace.shared.open(update.releaseURL) }
+            Button("Release Notes") { NSWorkspace.shared.open(update.releaseURL) }
                 .buttonStyle(.plain).foregroundStyle(.secondary).font(.callout)
             Button { model.updateBannerDismissed = true } label: {
                 Image(systemName: "xmark").foregroundStyle(.secondary)
@@ -77,42 +75,25 @@ struct PhotoBrowserView: View {
         .background(.tint.opacity(0.12))
     }
 
-    private var searchBar: some View {
+    private var activeFilters: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Search by name, tag, or camera", text: $searchInput)
-                .textFieldStyle(.plain)
-                .onChange(of: searchInput) { _, value in scheduleSearch(value) }
-                .onChange(of: model.searchText) { _, value in
-                    if value != searchInput { searchInput = value }  // external clears
+            Image(systemName: "line.3.horizontal.decrease.circle")
+                .foregroundStyle(.secondary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(model.filter.chips, id: \.self) { chip in
+                        Text(chip)
+                            .font(.callout)
+                            .padding(.horizontal, 9).padding(.vertical, 4)
+                            .background(.quaternary, in: Capsule())
+                    }
                 }
-                .onDisappear { searchDebounce?.cancel() }   // don't fire after the view is gone
-            if !searchInput.isEmpty {
-                Button {
-                    searchInput = ""
-                    model.searchText = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
             }
+            Button("Clear Filters") { model.filter = .none }
+                .buttonStyle(.borderless)
+                .font(.callout)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 7))
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-    }
-
-    /// Debounce search input so we don't re-filter the whole library on every keystroke.
-    private func scheduleSearch(_ value: String) {
-        searchDebounce?.cancel()
-        // Camera search needs the EXIF index; populate it on demand the first time
-        // the user actually searches (a plain browse session still skips it).
-        if !value.trimmingCharacters(in: .whitespaces).isEmpty { model.ensureExifIndex() }
-        let work = DispatchWorkItem { model.searchText = value }
-        searchDebounce = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+        .padding(.horizontal, 16).padding(.vertical, 8)
     }
 
     @ViewBuilder
@@ -132,6 +113,7 @@ struct PhotoBrowserView: View {
                     isSorting: model.isSortingVisible,
                     metaVersion: model.metaRevision,
                     thumbnailSize: model.thumbnailSize,
+                    showFilenames: showFilenames,
                     selection: model.selection,
                     anchor: model.selectionAnchor,
                     viewerActive: model.viewerIndex != nil
@@ -174,6 +156,13 @@ struct PhotoBrowserView: View {
                 Label("No Photos", systemImage: "photo.on.rectangle")
             } description: {
                 Text(emptyDescription)
+            } actions: {
+                if model.filter.isActive {
+                    Button("Clear Filters") { model.filter = .none }
+                }
+                if !model.searchText.isEmpty {
+                    Button("Clear Search") { model.searchText = "" }
+                }
             }
         }
     }
@@ -196,6 +185,7 @@ struct PhotoBrowserView: View {
 
     private var emptyDescription: String {
         if !model.searchText.isEmpty { return "No photos match “\(model.searchText)”." }
+        if model.filter.isActive { return "No photos match the current filters." }
         if case .favorites = model.committedSidebar { return "Mark photos as favorites to see them here." }
         return "This folder has no photos."
     }
@@ -204,110 +194,35 @@ struct PhotoBrowserView: View {
 
     private var statusBar: some View {
         @Bindable var model = model
-        // Three real columns, NOT a centered label with an overlay on top: the
-        // ZStack this replaces let the background-job rows grow straight
-        // through the centered item count, printing two strings over each
-        // other. Equal `maxWidth: .infinity` on the outer columns keeps the
-        // middle one centred while giving the jobs a bounded region to
-        // truncate inside.
-        return HStack(spacing: 8) {
-            HStack(spacing: 10) {
-                // An import is what the user just asked for, so it takes this
-                // slot from the (silent, always-running) thumbnail warming.
-                // Gated on `model.isScanning` — an @Observable property — NOT
-                // on the monitor: ScanMonitor is an ObservableObject, so only
-                // the child holding it with @ObservedObject re-renders on it.
-                if model.isExporting {
-                    ExportStatusView(export: model.exportProgress)
-                } else if model.isScanning {
-                    ScanStatusView(scan: model.scanProgress) { model.cancelScan() }
-                } else {
-                    WarmingStatusView(warming: model.warming)
-                }
-                if model.isIndexingExif {
-                    // Same row shape as warming, so the three background jobs
-                    // read as one family instead of three ad-hoc layouts.
-                    StatusRowButton {
-                        StatusRow(label: "Metadata",
-                                  detail: BackgroundWorkText.counts(done: model.exifIndexDone,
-                                                                    total: model.exifIndexTotal),
-                                  context: indexingContext,
-                                  failures: model.failures(.metadata).count) {
-                            if model.exifIndexTotal > 0 {
-                                ThinProgressBar(fraction: Double(model.exifIndexDone)
-                                                / Double(model.exifIndexTotal))
-                            } else {
-                                ProgressView().controlSize(.mini)
-                            }
-                        }
-                    } detail: {
-                        MetadataJobPopover()
-                    }
-                    .help("Reading camera & EXIF info so search and the map can find photos. "
-                          + "Click for details and any photos that failed.")
-                } else if model.exifIndexJustFinished || !model.failures(.metadata).isEmpty {
-                    // The finished state sticks around while failures remain:
-                    // "indexed, but N photos couldn't be read" is exactly the
-                    // thing the old silent-skip behavior hid.
-                    StatusRowButton {
-                        StatusRow(label: "Metadata ready",
-                                  detail: "\(model.exifReadyCount.formatted()) photos",
-                                  context: nil,
-                                  failures: model.failures(.metadata).count) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .imageScale(.small)
-                                .symbolRenderingMode(.hierarchical)
-                                .foregroundStyle(.green)
-                        }
-                    } detail: {
-                        MetadataJobPopover()
-                    }
-                    .transition(.opacity)
-                    .help("Photo metadata (camera, date, GPS) is indexed — search and the map are ready")
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .clipped()
-
+        return HStack(spacing: 12) {
             Text(statusText)
-                .font(.caption)
+                .font(.callout)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-                .fixedSize()
-                .layoutPriority(1)
-
-            HStack(spacing: 6) {
-                if model.viewMode == .grid {
-                    Image(systemName: "square.grid.3x3")
-                        .imageScale(.small)
-                        .foregroundStyle(.secondary)
-                    Slider(value: $model.thumbnailSize, in: 90...320)
-                        .controlSize(.mini)
-                        .frame(width: 96)
-                }
+            Spacer()
+            if model.viewMode == .grid {
+                Image(systemName: "photo")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Slider(value: $model.thumbnailSize, in: 90...320)
+                    .controlSize(.small)
+                    .frame(width: 110)
+                    .accessibilityLabel("Thumbnail size")
+                Image(systemName: "photo")
+                    .foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .padding(.horizontal, 12)
-        .frame(height: 28)
-        // Belt and braces after the overflow bug: nothing inside the bar may
-        // paint over the grid above it, whatever a future row does.
-        .clipped()
+        .padding(.horizontal, 18)
+        .frame(height: 34)
         .background(.bar)
-    }
-
-    /// Where the index is reading from and how fast — the trailing context of
-    /// the row, at the same rank as the folder name on the other two jobs.
-    private var indexingContext: String? {
-        MetadataJobPopover.context(source: model.exifIndexSource, rate: model.exifIndexRate)
     }
 
     private var statusText: String {
         let count = model.selection.count
         if count > 0 {
-            return "\(count) of \(model.visibleCount) selected"
+            return "\(count.formatted()) of \(model.visibleCount.formatted()) selected"
         }
-        return "\(model.visibleCount) \(model.visibleCount == 1 ? "item" : "items")"
+        return "\(model.visibleCount.formatted()) \(model.visibleCount == 1 ? "photo" : "photos")"
     }
 }
 
@@ -345,7 +260,8 @@ struct BrowserKeyHandlers: ViewModifier {
         let photos = model.visiblePhotos
         guard let photo = model.primarySelectedPhoto ?? photos.first,
               let index = photos.firstIndex(of: photo) else { return .ignored }
-        QuickLookPreview.shared.toggle(urls: photos.map { $0.url }, startAt: index)
+        if photo.isAsset { model.openViewer(photo) }
+        else { QuickLookPreview.shared.toggle(urls: photos.filter { !$0.isAsset }.map { $0.url }, startAt: photos.filter { !$0.isAsset }.firstIndex(of: photo) ?? index) }
         return .handled
     }
 

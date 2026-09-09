@@ -1,7 +1,7 @@
 import Foundation
 
 /// A selectable entry in the left sidebar.
-enum SidebarItem: Hashable, Identifiable {
+enum SidebarItem: Hashable, Identifiable, Codable {
     case allPhotos
     case favorites
     case recentlyAdded

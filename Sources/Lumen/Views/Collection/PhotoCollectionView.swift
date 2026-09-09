@@ -10,20 +10,28 @@ struct PhotoCollectionView: NSViewRepresentable {
     let isSorting: Bool            // true while a big scope sorts off-main
     let metaVersion: Int           // changes when favorites/ratings/labels change
     let thumbnailSize: Double
+    let showFilenames: Bool
     let selection: Set<Photo.ID>
     let anchor: Photo.ID?
     let viewerActive: Bool         // true while the full-screen viewer is open
 
-    private static let captionHeight: CGFloat = 20
+    private static let captionHeight: CGFloat = 24
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        // The document's current width must not become the split view's minimum
+        // width when an inspector opens. Let SwiftUI allocate the viewport.
+        CGSize(width: proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 600,
+               height: proposal.height.flatMap { $0.isFinite ? $0 : nil } ?? 400)
+    }
+
     func makeNSView(context: Context) -> NSScrollView {
         let layout = AdaptiveFlowLayout()
-        layout.minimumInteritemSpacing = 6
-        layout.minimumLineSpacing = 4
-        layout.sectionInset = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
-        layout.captionHeight = Self.captionHeight
+        layout.minimumInteritemSpacing = 8
+        layout.minimumLineSpacing = 8
+        layout.sectionInset = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
+        layout.captionHeight = showFilenames ? Self.captionHeight : 0
         layout.targetItemWidth = thumbnailSize
 
         let cv = LumenCollectionView()
@@ -84,6 +92,7 @@ struct PhotoCollectionView: NSViewRepresentable {
                 cv.collectionViewLayout?.invalidateLayout()
             }
 
+        coord.showFilenames = showFilenames
         coord.appliedToken = token
         coord.appliedNavToken = navToken
         coord.reload(cv)
@@ -98,6 +107,15 @@ struct PhotoCollectionView: NSViewRepresentable {
            layout.targetItemWidth != thumbnailSize {
             layout.targetItemWidth = thumbnailSize
             layout.invalidateLayout()
+        }
+
+        if coord.showFilenames != showFilenames {
+            coord.showFilenames = showFilenames
+            if let layout = cv.collectionViewLayout as? AdaptiveFlowLayout {
+                layout.captionHeight = showFilenames ? Self.captionHeight : 0
+                layout.invalidateLayout()
+            }
+            coord.reload(cv)
         }
 
         if token != coord.appliedToken {
@@ -165,6 +183,7 @@ struct PhotoCollectionView: NSViewRepresentable {
         var appliedSelection: Set<Photo.ID> = []
         var appliedAnchor: Photo.ID?
         var appliedViewerActive = false
+        var showFilenames = false
         var clipObserver: NSObjectProtocol?
         private var syncingSelection = false
 
@@ -195,7 +214,7 @@ struct PhotoCollectionView: NSViewRepresentable {
                            selectionActive: model.selection.count > 1,
                            favorite: m.favorite,
                            rating: m.rating, label: m.label,
-                           rejected: m.rejected)
+                           rejected: m.rejected, showFilename: showFilenames, onOpen: { [weak model] in model?.openViewer(photo) })
             return item
         }
 
@@ -399,7 +418,11 @@ struct PhotoCollectionView: NSViewRepresentable {
             case .space:
                 guard let p = model.primarySelectedPhoto ?? list.first,
                       let i = list.firstIndex(of: p) else { return false }
-                QuickLookPreview.shared.toggle(urls: list.map { $0.url }, startAt: i)
+                if p.isAsset { model.openViewer(p) }
+                else {
+                    let files = list.filter { !$0.isAsset }
+                    QuickLookPreview.shared.toggle(urls: files.map { $0.url }, startAt: files.firstIndex(of: p) ?? i)
+                }
                 return true
             case .enter:
                 guard let p = model.primarySelectedPhoto ?? list.first else { return false }
@@ -462,7 +485,7 @@ final class AdaptiveFlowLayout: NSCollectionViewLayout {
     var captionHeight: CGFloat = 36
     var minimumInteritemSpacing: CGFloat = 6
     var minimumLineSpacing: CGFloat = 4
-    var sectionInset = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
+    var sectionInset = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
 
     /// Computed in prepare(); `itemSize` stays public — keyboard paging reads it.
     private(set) var itemSize = NSSize(width: 170, height: 206)

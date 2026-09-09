@@ -13,11 +13,16 @@ struct MetadataEditor: View {
     var body: some View {
         if let primary {
             VStack(alignment: .leading, spacing: 12) {
+                Picker("Review", selection: Binding(get: { model.reviewState(primary) },
+                    set: { model.setReviewState($0, photos: targets) })) {
+                    ForEach(ReviewState.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
                 ratingRow(primary)
                 labelRow(primary)
                 tagsRow(primary)
                 addToAlbumRow
             }
+            .disabled(model.isStorageBusy || model.isFileOperationBusy || model.storageIssue != nil)
         }
     }
 
@@ -27,11 +32,17 @@ struct MetadataEditor: View {
             Text("Rating").foregroundStyle(.secondary).frame(width: 56, alignment: .leading)
             HStack(spacing: 3) {
                 ForEach(1...5, id: \.self) { i in
-                    Image(systemName: i <= rating ? "star.fill" : "star")
-                        .foregroundStyle(i <= rating ? .yellow : .secondary)
-                        .onTapGesture {
-                            model.setRating(i == rating ? 0 : i, for: targets)
-                        }
+                    Button {
+                        model.setRating(i == rating ? 0 : i, for: targets)
+                    } label: {
+                        Image(systemName: i <= rating ? "star.fill" : "star")
+                            .foregroundStyle(i <= rating ? .yellow : .secondary)
+                            .frame(width: 20, height: 24)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(i) stars")
+                    .accessibilityValue(i == rating ? "Selected" : "")
+                    .help(i == rating ? "Clear rating" : "Rate \(i) stars")
                 }
             }
         }
@@ -52,6 +63,7 @@ struct MetadataEditor: View {
     }
 
     private func swatch(_ label: ColorLabel, selected: Bool) -> some View {
+        Button { model.setLabel(label, for: targets) } label: {
         Group {
             if let color = label.color {
                 Circle().fill(color)
@@ -62,7 +74,10 @@ struct MetadataEditor: View {
         }
         .frame(width: 16, height: 16)
         .overlay(Circle().strokeBorder(.primary, lineWidth: selected ? 2 : 0))
-        .onTapGesture { model.setLabel(label, for: targets) }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(label.title) label")
+        .accessibilityValue(selected ? "Selected" : "")
         .help(label.title)
     }
 

@@ -83,7 +83,10 @@ final class PhotosImageLoader {
         }
         // EXIF/camera from the image data (network allowed for iCloud-only assets).
         if let data = await imageData(asset) {
-            let exif = MetadataReader.read(data: data)
+            let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("lumen-asset-meta-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: temporary) }
+            guard !Task.isCancelled, (try? data.write(to: temporary)) != nil,
+                  let exif = try? await FullImageLoader.shared.metadata(for: temporary) else { return meta }
             // Keep PhotoKit's dimensions/size/kind; fold in the camera + GPS fields.
             meta.cameraMake = exif.cameraMake; meta.cameraModel = exif.cameraModel
             meta.lens = exif.lens; meta.focalLength = exif.focalLength
@@ -101,30 +104,30 @@ final class PhotosImageLoader {
         options.isNetworkAccessAllowed = true
         options.deliveryMode = .highQualityFormat
         options.isSynchronous = false
-        return await withCheckedContinuation { continuation in
-            // PhotoKit may invoke this handler on an arbitrary (and, across
-            // degraded/final deliveries, potentially concurrent) thread, so the
-            // resume-once guard must be synchronized — a plain `var` is a data race.
-            let lock = NSLock()
-            var resumed = false
-            manager.requestImageDataAndOrientation(for: asset, options: options) { data, _, _, _ in
-                lock.lock()
-                if resumed { lock.unlock(); return }
-                resumed = true
-                lock.unlock()
-                continuation.resume(returning: data)
+        let request = CancellableRequest<Data>()
+        return try? await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                request.install(continuation)
+                request.deadline(after: 60, error: ImageLoadError.timeout)
+                let id = manager.requestImageDataAndOrientation(for: asset, options: options) { data, _, _, info in
+                    if let data { request.finish(.success(data)) }
+                    else { request.finish(.failure(ImageLoadError.failed("The Photos original is unavailable."))) }
+                }
+                request.onCancel { self.manager.cancelImageRequest(id) }
             }
-        }
+        } onCancel: { request.cancel() }
     }
 
     /// Full image for the viewer; downloads the original from iCloud on demand.
-    func fullImage(for url: URL) async -> NSImage? {
+    func fullImage(for url: URL, maxPixel: Int = 4096) async -> NSImage? {
         guard let asset = asset(for: url) else { return nil }
         let options = PHImageRequestOptions()
         options.deliveryMode = .highQualityFormat
         options.isNetworkAccessAllowed = true
         options.isSynchronous = false
-        return await requestImage(asset, target: PHImageManagerMaximumSize,
+        if maxPixel == 0, Int64(asset.pixelWidth) * Int64(asset.pixelHeight) > 80_000_000 { return nil }
+        let target = maxPixel == 0 ? PHImageManagerMaximumSize : CGSize(width: maxPixel, height: maxPixel)
+        return await requestImage(asset, target: target,
                                   options: options, skipDegraded: true)
     }
 
@@ -133,26 +136,22 @@ final class PhotosImageLoader {
     /// nil/cancelled/failed result so the continuation can never leak.
     private func requestImage(_ asset: PHAsset, target: CGSize,
                               options: PHImageRequestOptions, skipDegraded: Bool) async -> NSImage? {
-        await withCheckedContinuation { continuation in
-            // Synchronize the resume-once guard: the handler can fire on any
-            // thread and, for degraded+final deliveries, concurrently — an
-            // unsynchronized `var` is a data race (and could double-resume).
-            let lock = NSLock()
-            var resumed = false
-            manager.requestImage(for: asset, targetSize: target,
-                                 contentMode: .aspectFit, options: options) { image, info in
-                let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
-                let cancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
-                let failed = info?[PHImageErrorKey] != nil
-                // Wait past the low-quality placeholder, but only when a real
-                // final frame is still coming (image present, not cancelled/failed).
-                if skipDegraded && degraded && image != nil && !cancelled && !failed { return }
-                lock.lock()
-                if resumed { lock.unlock(); return }
-                resumed = true
-                lock.unlock()
-                continuation.resume(returning: image)
+        let request = CancellableRequest<NSImage>()
+        return try? await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                request.install(continuation)
+                request.deadline(after: 60, error: ImageLoadError.timeout)
+                let id = manager.requestImage(for: asset, targetSize: target,
+                    contentMode: .aspectFit, options: options) { image, info in
+                    let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+                    let cancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
+                    let failed = info?[PHImageErrorKey] != nil
+                    if skipDegraded && degraded && image != nil && !cancelled && !failed { return }
+                    if let image, !cancelled, !failed { request.finish(.success(image)) }
+                    else { request.finish(.failure(ImageLoadError.failed("The Photos image is unavailable."))) }
+                }
+                request.onCancel { self.manager.cancelImageRequest(id) }
             }
-        }
+        } onCancel: { request.cancel() }
     }
 }

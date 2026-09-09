@@ -17,14 +17,14 @@ extension Photo {
     ///   shows something human-readable in the grid caption and name sort.
     static func asset(localIdentifier: String,
                       creationDate: Date?,
-                      modificationDate: Date?) -> Photo {
+                      modificationDate: Date?, originalFilename: String? = nil) -> Photo {
         let encodedId = localIdentifier
             .addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? localIdentifier
         let label = assetDateLabel(creationDate)
         let url = URL(string: "\(assetScheme):///\(encodedId)/\(label)")
             ?? URL(string: "\(assetScheme):///\(encodedId)")
             ?? URL(fileURLWithPath: encodedId)   // non-failable last resort, never crashes
-        return Photo(url: url, byteSize: 0, creationDate: creationDate, modificationDate: modificationDate)
+        return Photo(url: url, byteSize: 0, creationDate: creationDate, modificationDate: modificationDate, originalFilename: originalFilename)
     }
 
     /// True when this Photo is backed by a Photos-library asset (no real file).

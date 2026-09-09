@@ -139,7 +139,7 @@ struct CropResizeView: View {
                 Toggle(isOn: $lockRatio) {
                     Image(systemName: lockRatio ? "lock.fill" : "lock.open")
                 }
-                .toggleStyle(.button).help("비율 고정/해제")
+                .toggleStyle(.button).help("Lock or unlock aspect ratio")
                 .onChange(of: lockRatio) { _, on in lockedRatio = on ? currentCropRatio : nil }
 
                 HStack(spacing: 4) {
@@ -163,16 +163,16 @@ struct CropResizeView: View {
                 }
 
                 Text("Resize").foregroundStyle(.secondary).fixedSize()
-                TextField("자동", text: $widthText)
+                TextField("Auto", text: $widthText)
                     .frame(width: 58).multilineTextAlignment(.trailing).textFieldStyle(.roundedBorder)
                 Text("×").foregroundStyle(.secondary)
-                TextField("자동", text: $heightText)
+                TextField("Auto", text: $heightText)
                     .frame(width: 58).multilineTextAlignment(.trailing).textFieldStyle(.roundedBorder)
                 Text("px").foregroundStyle(.secondary).fixedSize()
                 if isCanvas {
                     Picker("", selection: $padBackground) {
                         ForEach(PadBackground.allCases) { Text($0.label).tag($0) }
-                    }.labelsHidden().frame(width: 110).help("여백 배경")
+                    }.labelsHidden().frame(width: 110).help("Canvas background")
                 }
 
                 Spacer(minLength: 12)
@@ -197,7 +197,7 @@ struct CropResizeView: View {
             }
             HStack(spacing: 12) {
                 if !canOverwrite {
-                    Text("RAW 등은 편집본을 JPG로 저장합니다 (원본 보존)")
+                    Text("RAW edits are saved as JPEG copies. Originals are preserved.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -309,9 +309,9 @@ enum PadBackground: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .white: return "여백: 흰색"
-        case .black: return "여백: 검정"
-        case .transparent: return "여백: 투명"
+        case .white: return "White"
+        case .black: return "Black"
+        case .transparent: return "Transparent"
         }
     }
     var cgColor: CGColor {

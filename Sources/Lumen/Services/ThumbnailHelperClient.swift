@@ -73,6 +73,9 @@ final class ThumbnailHelperClient: @unchecked Sendable {
         let process = Process()
         process.executableURL = helper
         process.arguments = ["\(maxPixel)"]
+        var environment = ProcessInfo.processInfo.environment
+        environment["LUMEN_THUMBNAIL_EPOCH"] = DiskCacheMaintenance.epoch(in: AppDirectories.lumenSupport().appendingPathComponent("Thumbnails"))
+        process.environment = environment
         let stdin = Pipe(), stdout = Pipe()
         process.standardInput = stdin
         process.standardOutput = stdout

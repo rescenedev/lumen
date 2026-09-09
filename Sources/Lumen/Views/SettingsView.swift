@@ -3,13 +3,14 @@ import SwiftUI
 /// Preferences window (⌘,).
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
+    @AppStorage("lumen.cacheBudgetGiB") private var cacheBudget = 10
 
     var body: some View {
         TabView {
             general.tabItem { Label("General", systemImage: "gearshape") }
             storage.tabItem { Label("Storage", systemImage: "internaldrive") }
         }
-        .frame(width: 420, height: 240)
+        .frame(width: 520, height: 500)
     }
 
     private var general: some View {
@@ -29,6 +30,21 @@ struct SettingsView: View {
 
     private var storage: some View {
         Form {
+            Section("Metadata Backup & Recovery") {
+                Text(model.storageIssue == nil ? "Metadata is saved on this Mac." : "Storage needs attention. Changes are not being saved.")
+                    .foregroundStyle(model.storageIssue == nil ? Color.secondary : .orange)
+                HStack {
+                    Button("Export Backup…") { model.exportMetadataBackup() }
+                    if model.storageIssue != nil { Button("Retry Storage") { model.retryMetadataStorage() } }
+                    Button("Restore Backup…") { model.restoreMetadataBackup() }
+                }.disabled(model.isStorageBusy)
+                Button("Show Automatic Backups") { model.revealMetadataBackups() }
+                if let backup = model.lastBackup {
+                    Text(backup.lastPathComponent).font(.caption).foregroundStyle(.secondary)
+                }
+                if model.isStorageBusy { ProgressView().controlSize(.small) }
+                Button("Recently Deleted…") { model.showRecovery = true }
+            }
             LabeledContent("Photos loaded", value: "\(model.totalCount)")
             LabeledContent("Geotagged", value: "\(model.exif.values.lazy.filter { $0.hasGPS }.count)")
 
@@ -46,11 +62,22 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
 
-            Button("Clear Thumbnail Cache") {
-                ThumbnailCache.shared.clear()
-                ThumbnailCache.shared.clearDisk()
+            Section("Thumbnail Cache") {
+                LabeledContent("Stored previews", value: "\(model.cacheFileCount.formatted()) · \(Format.size(model.cacheBytes))")
+                Picker("Cleanup target", selection: $cacheBudget) {
+                    Text("2 GB").tag(2); Text("5 GB").tag(5); Text("10 GB").tag(10); Text("20 GB").tag(20); Text("Unlimited").tag(0)
+                }
+                Text("After a background pass, older previews are removed to meet this target. Originals are kept.")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Button("Clean Up Now") { model.refreshCacheUsage(trim: true) }
+                    Button("Clear Cache") { model.clearThumbnailCache() }
+                }.disabled(model.isCacheBusy)
+                if model.isCacheBusy { ProgressView().controlSize(.small) }
+                if let issue = model.cacheIssue { Text(issue).foregroundStyle(.orange).font(.caption) }
             }
         }
-        .padding(20)
+        .formStyle(.grouped)
+        .onAppear { model.refreshCacheUsage() }
     }
 }

@@ -33,8 +33,8 @@ struct BatchResizeView: View {
         }
     }
     private var sizeSummary: String {
-        if let t = canvasTarget { return "각 사진 → \(t.w)×\(t.h) 캔버스 (여백 채움)" }
-        return "원본 크기 유지 (포맷만 변환)"
+        if let t = canvasTarget { return "Each photo → \(t.w)×\(t.h) canvas with padding" }
+        return "Keep original dimensions (convert format only)"
     }
 
     var body: some View {
@@ -49,10 +49,10 @@ struct BatchResizeView: View {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 10) {
                     Text("Resize").foregroundStyle(.secondary)
-                    TextField("자동", text: $widthText)
+                    TextField("Auto", text: $widthText)
                         .frame(width: 64).multilineTextAlignment(.trailing).textFieldStyle(.roundedBorder)
                     Text("×").foregroundStyle(.secondary)
-                    TextField("자동", text: $heightText)
+                    TextField("Auto", text: $heightText)
                         .frame(width: 64).multilineTextAlignment(.trailing).textFieldStyle(.roundedBorder)
                     Text("px").foregroundStyle(.secondary)
                     Spacer()
@@ -61,15 +61,15 @@ struct BatchResizeView: View {
 
                 HStack(spacing: 16) {
                     if canvasTarget != nil {
-                        Picker("여백", selection: $background) {
+                        Picker("Canvas", selection: $background) {
                             ForEach(PadBackground.allCases) { Text($0.label).tag($0) }
                         }.frame(width: 190)
                     }
-                    Picker("포맷", selection: $format) {
+                    Picker("Format", selection: $format) {
                         ForEach(BatchProcessor.Format.allCases) { Text($0.label).tag($0) }
                     }.pickerStyle(.segmented).frame(width: 130)
                     if format == .jpg {
-                        Text("품질").foregroundStyle(.secondary)
+                        Text("Quality").foregroundStyle(.secondary)
                         Slider(value: $quality, in: 0.4...1).frame(width: 110)
                         Text("\(Int(quality * 100))").font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary).frame(width: 28)
@@ -82,7 +82,7 @@ struct BatchResizeView: View {
 
                 if running {
                     ProgressView(value: Double(done), total: Double(max(photos.count, 1))) {
-                        Text("내보내는 중… \(done)/\(photos.count)").font(.caption)
+                        Text("Exporting… \(done)/\(photos.count)").font(.caption)
                     }
                 }
             }
@@ -90,10 +90,10 @@ struct BatchResizeView: View {
 
             Divider()
             HStack {
-                Text("원본은 변경되지 않습니다").font(.caption).foregroundStyle(.secondary)
+                Text("Originals are preserved").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(running)
-                Button("폴더 선택 후 내보내기") { chooseAndRun() }
+                Button("Choose Folder & Export") { chooseAndRun() }
                     .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(running)
             }
             .padding(16)
@@ -106,8 +106,8 @@ struct BatchResizeView: View {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
-        panel.prompt = "여기에 내보내기"
-        panel.message = "리사이즈한 사본을 저장할 폴더를 선택하세요."
+        panel.prompt = "Export Here"
+        panel.message = "Choose a folder for the resized copies."
         guard panel.runModal() == .OK, let dir = panel.url else { return }
 
         running = true; done = 0

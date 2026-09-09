@@ -10,7 +10,7 @@ struct MetadataRow: Identifiable, Hashable {
 }
 
 /// Decoded image metadata grouped for display.
-struct ImageMetadata: Sendable {
+struct ImageMetadata: Sendable, Codable {
     var pixelWidth: Int?
     var pixelHeight: Int?
     var colorModel: String?
@@ -25,7 +25,12 @@ struct ImageMetadata: Sendable {
     var iso: String?
     var dateTaken: String?
 
-    var gpsCoordinate: (lat: Double, lon: Double)?
+    var gpsLatitude: Double?
+    var gpsLongitude: Double?
+    var gpsCoordinate: (lat: Double, lon: Double)? {
+        get { guard let lat = gpsLatitude, let lon = gpsLongitude else { return nil }; return (lat, lon) }
+        set { gpsLatitude = newValue?.lat; gpsLongitude = newValue?.lon }
+    }
 
     // Set for Photos-library assets, whose info comes from PhotoKit rather than a
     // file on disk (the synthetic URL has no real extension/size/path).

@@ -8,6 +8,8 @@ cask "lumen-photos" do
   homepage "https://github.com/rescenedev/lumen"
 
   app "Lumen.app"
+  depends_on arch: :arm64
+  depends_on macos: ">= :sonoma"
 
   livecheck do
     url :url

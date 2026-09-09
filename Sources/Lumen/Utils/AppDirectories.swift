@@ -11,13 +11,23 @@ import Foundation
 enum AppDirectories {
     /// `~/Library/Application Support`, or the temp dir if unavailable.
     static func applicationSupport() -> URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        #if DEBUG
+        if let preview = ProcessInfo.processInfo.environment["LUMEN_PREVIEW_DIRECTORY"] {
+            return URL(fileURLWithPath: preview, isDirectory: true).appendingPathComponent("Support")
+        }
+        #endif
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
     }
 
     /// `~/Library/Caches`, or the temp dir if unavailable.
     static func caches() -> URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+        #if DEBUG
+        if let preview = ProcessInfo.processInfo.environment["LUMEN_PREVIEW_DIRECTORY"] {
+            return URL(fileURLWithPath: preview, isDirectory: true).appendingPathComponent("Caches")
+        }
+        #endif
+        return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
     }
 

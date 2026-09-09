@@ -1,98 +1,126 @@
 import SwiftUI
 
-/// Loads a full-resolution image and applies pinch-to-zoom, scroll-to-zoom,
-/// double-click zoom, and drag-to-pan. Zoom/pan state is owned by the parent
-/// so it can be reset on navigation.
 struct ZoomableImage: View {
     let url: URL
+    var mtime: TimeInterval = 0
+    var actualPixels = false
+    var actualZoomRequest = 0
     @Binding var scale: CGFloat
     @Binding var lastScale: CGFloat
     @Binding var offset: CGSize
     @Binding var lastOffset: CGSize
     @Binding var loadedSize: CGSize?
-
+    @Binding var originalSize: CGSize?
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var image: NSImage?
+    @State private var loading = true
+    @State private var failure: String?
+    @State private var retry = 0
+    @State private var wantsOriginal = false
+    @State private var appliedZoomRequest = 0
+    @Binding var viewport: CGSize
+
+    private struct Request: Hashable {
+        var url: URL
+        var mtime: TimeInterval
+        var original: Bool
+        var zoom: Int
+        var retry: Int
+    }
 
     var body: some View {
-        GeometryReader { _ in
+        GeometryReader { proxy in
             ZStack {
                 if let image {
                     Image(nsImage: image)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .scaleEffect(scale)
-                        .offset(offset)
-                        .gesture(magnification)
-                        .simultaneousGesture(panGesture)
+                        .resizable().aspectRatio(contentMode: .fit)
+                        .scaleEffect(scale).offset(offset)
+                        .gesture(magnification).simultaneousGesture(panGesture)
                         .onTapGesture(count: 2) { toggleZoom() }
-                } else {
-                    ProgressView()
-                        .controlSize(.large)
-                        .tint(.white)
-                }
+                } else if let failure {
+                    ContentUnavailableView {
+                        Label("Photo Unavailable", systemImage: "photo.badge.exclamationmark")
+                    } description: { Text(failure) } actions: { recoveryActions }
+                } else { ProgressView("Loading photo…").tint(.white) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .task(id: url) {
-            image = nil
-            // 1. Show the already-cached grid thumbnail instantly (local disk) so
-            //    there's no blank wait while the full-res original loads from NAS.
-            if let thumb = ThumbnailCache.shared.cached(for: url, maxPixel: ThumbnailCache.gridMaxPixel) {
-                image = thumb
-                loadedSize = thumb.size
-            } else if let thumb = await ThumbnailCache.shared.thumbnail(for: url, maxPixel: ThumbnailCache.gridMaxPixel) {
-                if image == nil { image = thumb; loadedSize = thumb.size }
+            .overlay(alignment: .top) {
+                if image != nil, let failure {
+                    VStack(spacing: 8) {
+                        Text("Preview only · \(failure)").font(.callout).multilineTextAlignment(.center)
+                        recoveryActions
+                    }
+                    .padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10)).padding(16)
+                } else if image != nil, loading {
+                    ProgressView("Loading original…").controlSize(.small)
+                        .padding(10).background(.regularMaterial, in: Capsule()).padding(16)
+                }
             }
-            // 2. Swap in the full-resolution image when it arrives — unless the
-            //    task was cancelled (url changed) while it loaded, which would
-            //    apply the previous photo's image over the new one.
-            if let full = await FullImageLoader.shared.image(for: url) {
+            .onAppear { viewport = proxy.size }
+            .onChange(of: proxy.size) { _, size in viewport = size }
+        }
+        .task(id: Request(url: url, mtime: mtime, original: actualPixels || wantsOriginal,
+                          zoom: actualZoomRequest, retry: retry)) {
+            loading = true; failure = nil
+            if image == nil, let cached = ThumbnailCache.shared.cached(for: url, maxPixel: ThumbnailCache.gridMaxPixel) {
+                image = cached; loadedSize = cached.size
+            }
+            do {
+                let result = try await FullImageLoader.shared.load(for: url, mtime: mtime,
+                                                                  actualPixels: actualPixels || wantsOriginal)
+                try Task.checkCancellation()
+                image = result.image; loadedSize = result.image.size; originalSize = result.originalSize
+                if actualPixels, appliedZoomRequest != actualZoomRequest, viewport.width > 0, viewport.height > 0 {
+                    scale = max(result.originalSize.width / viewport.width,
+                                result.originalSize.height / viewport.height) / displayScale
+                    lastScale = scale; offset = .zero; lastOffset = .zero
+                    appliedZoomRequest = actualZoomRequest
+                }
+                loading = false
+            } catch is CancellationError {
+                // The next photo/request owns the UI now.
+            } catch {
                 guard !Task.isCancelled else { return }
-                image = full
-                loadedSize = full.size
+                failure = error.localizedDescription; loading = false
+            }
+        }
+        .onChange(of: scale) { _, value in
+            if value <= 1 && !actualPixels { wantsOriginal = false }
+            else if value > 1.25 { wantsOriginal = true }
+        }
+        .onChange(of: actualPixels) { _, value in
+            if !value { wantsOriginal = false }
+        }
+    }
+
+    private var recoveryActions: some View {
+        HStack {
+            Button("Retry") { retry += 1 }
+            if url.scheme != Photo.assetScheme {
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }.fixedSize()
             }
         }
     }
 
     private var magnification: some Gesture {
-        MagnifyGesture()
-            .onChanged { value in
-                scale = clamp(lastScale * value.magnification)
-            }
-            .onEnded { _ in
-                lastScale = scale
-                if scale <= 1 { resetPan() }
-            }
+        MagnifyGesture().onChanged { scale = min(32, max(0.05, lastScale * $0.magnification)) }
+            .onEnded { _ in lastScale = scale; if scale <= 1 { resetPan() } }
     }
-
     private var panGesture: some Gesture {
-        DragGesture()
-            .onChanged { value in
-                guard scale > 1 else { return }
-                offset = CGSize(
-                    width: lastOffset.width + value.translation.width,
-                    height: lastOffset.height + value.translation.height
-                )
-            }
-            .onEnded { _ in lastOffset = offset }
+        DragGesture().onChanged {
+            guard scale > 1 else { return }
+            let x = lastOffset.width + $0.translation.width
+            let y = lastOffset.height + $0.translation.height
+            let maxX = viewport.width * (scale - 1) / 2
+            let maxY = viewport.height * (scale - 1) / 2
+            offset = CGSize(width: min(maxX, max(-maxX, x)), height: min(maxY, max(-maxY, y)))
+        }.onEnded { _ in lastOffset = offset }
     }
-
     private func toggleZoom() {
-        withAnimation(.easeOut(duration: 0.2)) {
-            if scale > 1 {
-                scale = 1; lastScale = 1; resetPan()
-            } else {
-                scale = 2.5; lastScale = 2.5
-            }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+            scale = scale == 1 ? 2.5 : 1; lastScale = scale; resetPan()
         }
     }
-
-    private func resetPan() {
-        offset = .zero
-        lastOffset = .zero
-    }
-
-    private func clamp(_ value: CGFloat) -> CGFloat {
-        min(8, max(1, value))
-    }
+    private func resetPan() { offset = .zero; lastOffset = .zero }
 }
